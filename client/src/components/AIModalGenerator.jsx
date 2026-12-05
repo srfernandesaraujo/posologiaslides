@@ -36,6 +36,9 @@ export default function AIModalGenerator({ isOpen, onClose, onGenerate }) {
   const [plan, setPlan] = useState(null);
   const [loading, setLoading] = useState(false);
   const [loadingStatus, setLoadingStatus] = useState('');
+  // Ilustração de palco por slide (índice -> gerando? / erro).
+  const [sceneBusy, setSceneBusy] = useState({});
+  const [sceneError, setSceneError] = useState({});
   // Prompt + material específicos de cada slide individual (modo "gerar do
   // zero") — além do tema geral acima, cada slide pode ter sua própria
   // instrução e anexo, pra IA ter contexto preciso por slide em vez de só um
@@ -227,6 +230,40 @@ export default function AIModalGenerator({ isOpen, onClose, onGenerate }) {
 
   const updatePlanSlide = (idx, patch) => {
     setPlan((prev) => prev && ({ ...prev, outline: { ...prev.outline, slides: prev.outline.slides.map((s, i) => (i === idx ? { ...s, ...patch } : s)) } }));
+  };
+
+  // Ilustração de palco por slide: gera no servidor (Gemini de imagem), guarda a
+  // URL em outline.slides[i].sceneImageUrl e o slide a usa como cenário.
+  const generateScene = async (idx) => {
+    const sl = plan?.outline?.slides?.[idx];
+    if (!sl?.scenePrompt || sl.scenePrompt.trim().length < 5) return;
+    setSceneBusy((prev) => ({ ...prev, [idx]: true }));
+    setSceneError((prev) => ({ ...prev, [idx]: '' }));
+    try {
+      const context = [plan.outline.caseThread, plan.outline.title].filter(Boolean).join(' — ');
+      const res = await apiFetch('/api/ai/generate-scene-image', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: sl.scenePrompt, context, apiKey })
+      });
+      const data = await res.json();
+      if (!data.success) throw new Error(data.error || 'Falha ao gerar a ilustração.');
+      updatePlanSlide(idx, { sceneImageUrl: data.url });
+    } catch (err) {
+      setSceneError((prev) => ({ ...prev, [idx]: err.message }));
+    } finally {
+      setSceneBusy((prev) => ({ ...prev, [idx]: false }));
+    }
+  };
+
+  const generateAllScenes = async () => {
+    const slides = plan?.outline?.slides || [];
+    for (let i = 0; i < slides.length; i++) {
+      if (slides[i].scenePrompt && !slides[i].sceneImageUrl) {
+        // eslint-disable-next-line no-await-in-loop
+        await generateScene(i);
+      }
+    }
   };
 
   const removePlanSlide = (idx) => {
@@ -478,6 +515,15 @@ export default function AIModalGenerator({ isOpen, onClose, onGenerate }) {
               </details>
             )}
 
+            {plan.outline.slides.some((s) => s.scenePrompt) && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', fontSize: '0.8rem', color: '#9ca3af' }}>
+                <button type="button" className="btn-secondary" disabled={loading || Object.values(sceneBusy).some(Boolean)} onClick={generateAllScenes} style={{ padding: '0.4rem 0.9rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                  <ImageIcon size={15} /> Gerar todas as ilustrações
+                </button>
+                <span>Cada ilustração leva alguns segundos e usa sua chave Gemini. Slides sem imagem seguem normalmente.</span>
+              </div>
+            )}
+
             <div style={{ maxHeight: '45vh', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
               {plan.outline.slides.map((sl, i) => (
                 <div key={i} style={{ background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.08)', borderRadius: '0.6rem', padding: '0.6rem 0.75rem' }}>
@@ -499,6 +545,37 @@ export default function AIModalGenerator({ isOpen, onClose, onGenerate }) {
                     <div>{sl.interactiveElement}</div>
                     {sl.prediction && <div style={{ color: '#d1d5db' }}>Palpite antes do clique: {sl.prediction}</div>}
                   </div>
+                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.5rem', marginTop: '0.45rem' }}>
+                    {sl.sceneImageUrl && (
+                      <img src={sl.sceneImageUrl} alt="Ilustração de palco" style={{ width: '120px', aspectRatio: '16 / 9', objectFit: 'cover', borderRadius: '0.4rem', border: '1px solid rgba(255,255,255,0.12)', flex: 'none' }} />
+                    )}
+                    <textarea
+                      className="chat-input"
+                      rows={2}
+                      style={{ flex: 1, padding: '0.3rem 0.5rem', fontSize: '0.75rem', resize: 'vertical' }}
+                      placeholder="Ilustração de palco (opcional): descreva a cena, sem texto na imagem"
+                      value={sl.scenePrompt || ''}
+                      onChange={(e) => updatePlanSlide(i, { scenePrompt: e.target.value })}
+                    />
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', flex: 'none' }}>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        disabled={loading || sceneBusy[i] || !sl.scenePrompt || sl.scenePrompt.trim().length < 5}
+                        onClick={() => generateScene(i)}
+                        style={{ padding: '0.3rem 0.6rem', fontSize: '0.75rem', display: 'flex', alignItems: 'center', gap: '0.3rem' }}
+                      >
+                        {sceneBusy[i] ? <Loader2 size={13} className="animate-spin" /> : <ImageIcon size={13} />}
+                        {sl.sceneImageUrl ? 'Regerar' : 'Gerar'}
+                      </button>
+                      {sl.sceneImageUrl && (
+                        <button type="button" className="btn-secondary" disabled={loading || sceneBusy[i]} onClick={() => updatePlanSlide(i, { sceneImageUrl: null })} style={{ padding: '0.3rem 0.6rem', fontSize: '0.75rem' }}>
+                          Remover
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {sceneError[i] && <div style={{ color: '#f87171', fontSize: '0.74rem', marginTop: '0.25rem' }}>{sceneError[i]}</div>}
                 </div>
               ))}
             </div>

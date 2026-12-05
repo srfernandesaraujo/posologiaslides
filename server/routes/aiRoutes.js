@@ -180,6 +180,33 @@ router.post('/generate-slides', async (req, res) => {
   }
 });
 
+function isOwnStorageUrl(url) {
+  return typeof url === 'string' && /^https:\/\/storage\.googleapis\.com\/[\w.-]+\/generated-images\/[\w\-./]+$/.test(url);
+}
+
+// Rota 2a: Gerar a ilustração de palco de UM slide (acionada no passo de
+// aprovação do plano, com botão de regerar). Devolve { url }.
+router.post('/generate-scene-image', async (req, res) => {
+  try {
+    const { prompt, context, apiKey } = req.body;
+    if (!prompt || typeof prompt !== 'string' || prompt.trim().length < 5) {
+      return res.status(400).json({ error: 'Descreva a cena da ilustração.' });
+    }
+    const effectiveApiKey = await resolveApiKey(req.user.id, apiKey);
+    const url = await generateEquivalentImage({
+      prompt: prompt.trim().slice(0, 600),
+      apiKey: effectiveApiKey,
+      userId: req.user.id,
+      scene: true,
+      context: typeof context === 'string' ? context.slice(0, 600) : ''
+    });
+    res.json({ success: true, url });
+  } catch (error) {
+    console.error('Erro na rota generate-scene-image:', error);
+    res.status(500).json({ error: `Não consegui gerar a ilustração (${error.message}).` });
+  }
+});
+
 // Rota 2b: Gerar UM slide individual durante o fluxo em lote acionado pelo cliente
 router.post('/generate-slide-step', async (req, res) => {
   // Um slide com Claude pode levar mais de 100 s; o Cloudflare corta conexões
@@ -211,6 +238,10 @@ router.post('/generate-slide-step', async (req, res) => {
     const effectiveApiKey = await resolveApiKey(req.user.id, apiKey);
     const claude = await resolveClaude(req.user.id, req.body.llm);
     const slideInfo = { ...slideOutline };
+
+    // A ilustração de palco vem do cliente (aprovada no plano): só aceita URL
+    // do nosso bucket, para não injetar endereço arbitrário no HTML do slide.
+    if (slideInfo.sceneImageUrl && !isOwnStorageUrl(slideInfo.sceneImageUrl)) delete slideInfo.sceneImageUrl;
 
     if (slideInfo.hasImage && slideInfo.imagePrompt) {
       try {

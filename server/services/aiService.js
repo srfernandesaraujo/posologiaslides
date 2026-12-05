@@ -288,7 +288,11 @@ export async function generateOutlineFromImport({ claude, pages, pdfBuffer, apiK
 // (modelo indisponível pra esta chave, resposta sem imagem, erro de rede)
 // como "sem imagem desta vez" — a importação inteira NUNCA trava por causa
 // disto, só o slide específico fica sem a imagem gerada.
-export async function generateEquivalentImage({ prompt, apiKey, userId }) {
+// Estilo único das ilustrações de palco: todas as cenas de uma aula saem com a
+// mesma linguagem (paleta do slide, traço editorial, área livre para controles).
+const SCENE_STYLE = `Ilustração editorial digital, estilo limpo e sóbrio de livro-texto moderno (não foto, não cartoon infantil), paleta escura azul-petróleo com UM acento ciano e tons suaves de pele/tecido quando houver pessoas, iluminação suave, anatomia e objetos corretos e plausíveis. Composição horizontal 16:9. Deixe cerca de 40% da imagem como área calma e escura (sem detalhes) em um dos lados, onde serão colocados controles. NENHUM texto, letra, número, rótulo ou logotipo na imagem.`;
+
+export async function generateEquivalentImage({ prompt, apiKey, userId, scene = false, context = '' }) {
   const effectiveApiKey = apiKey || process.env.GEMINI_API_KEY;
   if (!effectiveApiKey) throw new Error('Nenhuma chave de API do Gemini configurada.');
 
@@ -298,9 +302,10 @@ export async function generateEquivalentImage({ prompt, apiKey, userId }) {
     generationConfig: { responseModalities: ['TEXT', 'IMAGE'] }
   });
 
-  const result = await generateContentWithRetry(model,
-    `Crie uma ilustração didática original (não uma foto, um desenho/ilustração vetorial limpo), moderna, com paleta de cores coerente com um slide de apresentação em modo escuro (fundos escuros, cores vibrantes), SEM nenhum texto/letra/número sobreposto na imagem, representando: ${prompt}`
-  );
+  const instruction = scene
+    ? `${SCENE_STYLE}\n${context ? `Contexto da aula (mantenha personagens consistentes): ${context}\n` : ''}Cena: ${prompt}`
+    : `Crie uma ilustração didática original (não uma foto, um desenho/ilustração vetorial limpo), moderna, com paleta de cores coerente com um slide de apresentação em modo escuro (fundos escuros, cores vibrantes), SEM nenhum texto/letra/número sobreposto na imagem, representando: ${prompt}`;
+  const result = await generateContentWithRetry(model, instruction);
 
   const parts = result.response.candidates?.[0]?.content?.parts || [];
   const imagePart = parts.find((p) => p.inlineData?.data);
@@ -407,6 +412,7 @@ export async function generateSlideHtml({ claude, slideOutline, presentationTitl
     ${slideOutline.auditNote ? '- Nota de auditoria do conteúdo original (leve em conta e sinalize no roteiro de fala): ' + slideOutline.auditNote : ''}
     ${guidingBlock}
     ${previousLayoutTag ? `\n    ATENÇÃO — VARIEDADE: o slide anterior já usou o tratamento visual "${previousLayoutTag}". Este slide é PROIBIDO de repetir esse tratamento.` : ''}
+    ${slideOutline.sceneImageUrl ? `\n    ILUSTRAÇÃO DE PALCO (aprovada pelo professor, já gerada): <img src="${slideOutline.sceneImageUrl}" alt="${String(slideOutline.scenePrompt || slideOutline.title).replace(/"/g, '&quot;').slice(0, 160)}"/>. Ela é o PALCO do slide: ocupe com ela um lado (cerca de 55-60% da largura, altura total da área central, object-fit:cover, cantos de 20px) OU use-a como fundo de toda a área central com um degradê escuro sobre a metade onde ficam os controles. A imagem tem uma área calma e escura de cerca de 40% num dos lados: coloque os controles/valores/painel de medida nessa área (ou sobre um painel semitransparente escuro), nunca sobre o rosto/órgão principal. A ilustração NÃO substitui a interação: o slide continua com o simulador/votação/cálculo de sempre, só que ancorado na cena. Use o <img> exatamente com esse src, sem mudar a URL. Se quiser pontos clicáveis sobre a imagem, ponha-os num contêiner position:relative que envolva a <img>, com pointer-events:none na camada decorativa.` : ''}
     ${slideOutline.imageUrl ? `\n    IMAGEM: esta página do material original tinha uma foto/diagrama (contexto: "${slideOutline.imagePrompt}") — foi gerada/encontrada uma imagem equivalente. INCLUA-A com <img src="${slideOutline.imageUrl}" alt="..." style="..."/> em destaque e coloque camadas interativas por cima (pontos clicáveis numerados, rótulos, destaque de áreas) em vez de deixá-la como decoração. Camadas sobre a imagem: pointer-events:none, exceto os pontos clicáveis.` : (slideOutline.hasImage && slideOutline.imagePrompt ? `\n    CONTEXTO VISUAL (sem imagem disponível): a página original tinha uma foto/diagrama mostrando: "${slideOutline.imagePrompt}". Recrie a ideia como diagrama/SVG próprio rico e interativo, nunca como esquema genérico.` : '')}
 
     Instruções técnicas:

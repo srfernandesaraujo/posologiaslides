@@ -116,6 +116,7 @@ export function outlineSchemaDescription(count) {
       "keyPoints": ["Ponto 1", "Ponto 2", "Ponto 3"],
       "factIds": ["f1"],
       "pattern": "UM item de: ${INTERACTION_PATTERNS.join(' | ')}",
+      "scenePrompt": "Cena da ilustração de palco (1-2 frases em português: quem/o quê aparece, onde, em que momento; sem texto na imagem). Use null em slide que é só cálculo, gráfico, tabela ou votação abstrata, e em perguntas norteadoras",
       "interactiveElement": "Descrição concreta da interação: o que o aluno prevê/mexe/clica, o que muda na tela e qual regra calcula o resultado",
       "prediction": "A pergunta de palpite que vem ANTES do clique (ou null)",
       "closingLine": "A frase de fechamento do slide",
@@ -141,6 +142,7 @@ ${wantGuidingQuestions ? '- Antes de cada ato novo (exceto o primeiro, que já a
 ${wantPolls ? '- Use votação por mão levantada em pelo menos dois slides em que a turma tem de se posicionar.' : ''}
 - Preencha "facts" com TODO número, meta, dose ou limiar que aparecerá nos slides (fonte única da verdade). Se não tiver fonte nomeável, não crie o fato; se for simplificação, status "estimativa-didatica". Cada slide lista em "factIds" os fatos que usa.
 - Varie o "pattern": nenhum padrão pode se repetir em slides consecutivos e nenhum slide (exceto intro, guiding-question e conclusion) pode ser só texto.
+- "scenePrompt": em cerca de metade dos slides (casos clínicos, anatomia, mecanismo, órgão-alvo, paciente), descreva a cena de uma ilustração editorial que servirá de palco ao slide; o mesmo paciente-fio deve ser descrito sempre do mesmo jeito. Nos demais, null.
 - "interactiveElement" tem que descrever a MECÂNICA (entradas, regra/fórmula, saídas), não só "um gráfico interativo".
 ${extra.join('\n')}
 `;
