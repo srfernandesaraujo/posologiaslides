@@ -208,7 +208,10 @@ export default function CodeSlideModal({ isOpen, onClose, onInsert }) {
 
         // Tentar extrair título das tags h1 ou h2 do HTML caso não tenha sido preenchido
         if (!extractedTitle) {
-          const match = finalHtml.match(/<h[12][^>]*>(.*?)<\/h[12]>/i);
+          // Ignora <script>/<style>: strings de JS como '<h2>' + cfg.titulo + '</h2>'
+          // davam título "' + (cfg.nextTitle || ...) + '" em decks com script embutido.
+          const markupOnly = finalHtml.replace(/<script\b[\s\S]*?<\/script>/gi, '').replace(/<style\b[\s\S]*?<\/style>/gi, '');
+          const match = markupOnly.match(/<h[12][^>]*>(.*?)<\/h[12]>/i);
           if (match && match[1]) {
             extractedTitle = match[1].replace(/<[^>]+>/g, '').trim();
           }

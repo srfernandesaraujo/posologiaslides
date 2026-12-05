@@ -143,7 +143,7 @@ function toQuizQuestion(raw, index, prePost, uniqueId) {
 // slide com a <div class="vc"> trocada por um cartão simples (as perguntas
 // agora moram em quizQuestions, abertas pelo ícone "?").
 // `uniqueId` vem de slideHtmlUtils (injetado pra manter este módulo testável fora do navegador).
-export function importVotingConsole(html, uniqueId) {
+function importVcConsole(html, uniqueId) {
   if (!html || !new RegExp(VC_CLASS).test(html)) return null;
 
   // Só o primeiro .vc: um slide = um quiz (o deck de origem tem um console por slide).
@@ -197,4 +197,85 @@ export function importVotingConsole(html, uniqueId) {
     set,
     eyebrow
   };
+}
+
+// ---------------------------------------------------------------------------
+// Segundo padrão: sobreposição de pergunta norteadora (<div class="pqo">):
+// "Antes de começar" + alternativas A/B/C + "Mãos levantadas: cada clique soma
+// uma mão" + botão "Começar", por cima de um slide de conteúdo. Aqui as
+// perguntas já estão no HTML (não no JS). É enquete sem gabarito.
+// Em vez de remover a sobreposição (o script do slide a consulta e quebraria),
+// ela é escondida por CSS e a pergunta vira Quiz ao Vivo no próprio slide.
+// ---------------------------------------------------------------------------
+const PQO_CLASS = String.raw`class\s*=\s*(?:"(?:[^"]*\s)?pqo(?:\s[^"]*)?"|'(?:[^']*\s)?pqo(?:\s[^']*)?')`;
+
+function decodeText(t) {
+  return t
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&amp;/g, '&')
+    .replace(/\s+/g, ' ').trim();
+}
+
+// Posição logo após o </div> que fecha o <div> aberto em `start`.
+function findDivEnd(html, start) {
+  let depth = 0;
+  const re = /<(\/?)div\b[^>]*>/g;
+  re.lastIndex = start;
+  let m;
+  while ((m = re.exec(html))) {
+    depth += m[1] ? -1 : 1;
+    if (depth === 0) return re.lastIndex;
+  }
+  return -1;
+}
+
+function importPollOverlay(html, uniqueId) {
+  const tag = new RegExp(String.raw`<div\b[^>]*` + PQO_CLASS + String.raw`[^>]*>`).exec(html);
+  if (!tag) return null;
+  const end = findDivEnd(html, tag.index);
+  if (end < 0) return null;
+  const block = html.slice(tag.index, end);
+
+  const q = /<h3\b[^>]*>([\s\S]*?)<\/h3>/.exec(block);
+  const question = q ? decodeText(q[1]) : '';
+  const options = [];
+  const optRe = /<button\b[^>]*>\s*<b>\s*([A-D])\s*<\/b>\s*<span>([\s\S]*?)<\/span>/g;
+  let m;
+  while ((m = optRe.exec(block))) options.push(decodeText(m[2]));
+  if (!question || options.length < 2) return null;
+
+  const ey = /<div\b[^>]*class\s*=\s*["'][^"']*\bpqo-k\b[^"']*["'][^>]*>([\s\S]*?)<\/div>/.exec(block);
+  const eyebrow = ey ? decodeText(ey[1]) : 'Antes de começar';
+
+  const quizQuestions = [{
+    id: uniqueId('quizq'),
+    question,
+    optionA: options[0] || '',
+    optionB: options[1] || '',
+    optionC: options[2] || '',
+    optionD: options[3] || '',
+    correctAnswer: '', // enquete: o slide seguinte é que responde
+    topic: ''
+  }];
+
+  // Esconde a sobreposição em definitivo (vence o "display:flex" do slide e o
+  // script que a reabre no 'show'); o resto do slide fica à mostra.
+  const hide = '<style data-imported-vote="true">.pqo{display:none !important}</style>';
+  return {
+    quizQuestions,
+    html: html.slice(0, end) + hide + html.slice(end),
+    count: 1,
+    mode: null,
+    set: '',
+    eyebrow
+  };
+}
+
+// Ponto de entrada: tenta o console de votação (.vc) e depois a sobreposição (.pqo).
+// Devolve null quando o HTML não tem nenhum dos dois, ou
+// { quizQuestions, html, count, mode, set, eyebrow }.
+export function importVotingConsole(html, uniqueId) {
+  if (!html) return null;
+  return importVcConsole(html, uniqueId) || importPollOverlay(html, uniqueId);
 }
