@@ -159,6 +159,54 @@ export default function PresentationReportModal({ isOpen, onClose, presentationT
                 básico usado no meio da aula. */}
             {report.perTopic && (
               <>
+                {/* Comparação pré x pós-teste — só existe quando a sessão teve
+                    perguntas importadas como pré/pós-teste (ver prePost em
+                    quizQuestions). Perguntas pareadas pela ordem. */}
+                {report.prePost && (
+                  <div style={{ background: 'rgba(255,255,255,0.02)', borderRadius: '0.75rem', border: '1px solid rgba(255,255,255,0.08)', padding: '1rem 1.25rem', marginBottom: '1.5rem' }}>
+                    <div style={{ fontSize: '0.75rem', color: '#9ca3af', display: 'flex', alignItems: 'center', gap: '0.4rem', marginBottom: '0.75rem' }}>
+                      <BarChart3 size={14} color="#38bdf8" /> Pré-teste × Pós-teste
+                      {report.prePost.overallPrePct != null && report.prePost.overallPostPct != null && (
+                        <span style={{ marginLeft: 'auto', color: '#e5e7eb', fontWeight: 700 }}>
+                          {report.prePost.overallPrePct}% → {report.prePost.overallPostPct}%
+                          {' '}({report.prePost.overallPostPct - report.prePost.overallPrePct >= 0 ? '+' : ''}{report.prePost.overallPostPct - report.prePost.overallPrePct} pts)
+                        </span>
+                      )}
+                    </div>
+                    {(report.prePost.preTotal === 0 || report.prePost.postTotal === 0) && (
+                      <p style={{ fontSize: '0.78rem', color: '#fbbf24', margin: '0 0 0.6rem 0' }}>
+                        Só há respostas de {report.prePost.preTotal === 0 ? 'pós-teste' : 'pré-teste'} nesta sessão — a comparação precisa das duas fases na mesma sessão.
+                      </p>
+                    )}
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.7rem' }}>
+                      {report.prePost.byQuestion.map((q) => {
+                        const delta = q.prePct != null && q.postPct != null ? q.postPct - q.prePct : null;
+                        return (
+                          <div key={q.pair}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.75rem', fontSize: '0.82rem', color: '#e5e7eb' }}>
+                              <span>{q.pair}. {q.label || `Pergunta ${q.pair}`}</span>
+                              <span style={{ fontWeight: 700, whiteSpace: 'nowrap', color: delta == null ? '#9ca3af' : delta >= 0 ? '#34d399' : '#f87171' }}>
+                                {q.prePct ?? '–'}% → {q.postPct ?? '–'}%
+                              </span>
+                            </div>
+                            {[['Pré', q.prePct, '#7e8fb3'], ['Pós', q.postPct, '#38bdf8']].map(([nome, v, cor]) => (
+                              <div key={nome} style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginTop: '0.2rem' }}>
+                                <span style={{ width: '22px', fontSize: '0.65rem', color: '#9ca3af' }}>{nome}</span>
+                                <div style={{ flex: 1, height: '5px', borderRadius: '3px', background: 'rgba(255,255,255,0.08)' }}>
+                                  <div style={{ height: '100%', width: `${v || 0}%`, borderRadius: '3px', background: cor }} />
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <p style={{ fontSize: '0.7rem', color: '#6b7280', margin: '0.75rem 0 0 0' }}>
+                      O pré-teste é diagnóstico: não pontua no ranking nem entra no acerto geral e no boletim.
+                    </p>
+                  </div>
+                )}
+
                 {report.overallAccuracyPct !== null && report.overallAccuracyPct !== undefined && (
                   <div style={{ background: 'rgba(255,255,255,0.02)', borderRadius: '0.75rem', border: '1px solid rgba(255,255,255,0.08)', padding: '1rem 1.25rem', marginBottom: '1.5rem' }}>
                     <div style={{ fontSize: '0.75rem', color: '#9ca3af', display: 'flex', alignItems: 'center', gap: '0.4rem', marginBottom: '0.75rem' }}>

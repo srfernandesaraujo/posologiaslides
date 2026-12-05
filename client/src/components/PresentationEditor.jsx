@@ -623,6 +623,7 @@ export default function PresentationEditor({ presentation, setPresentation, onOp
         slideType: firstSlide?.type || null,
         correctAnswer: firstQuizQuestion ? (firstQuizQuestion.correctAnswer || null) : (firstSlide?.correctAnswer || null),
         topic: firstQuizQuestion ? (firstQuizQuestion.topic || null) : (firstSlide?.topic || null),
+        prePost: firstQuizQuestion?.prePost || null,
         hotspotConfig: firstSlide?.hotspotConfig || null,
         pointsConfig: firstSlide?.pointsConfig || null,
         wordcloudConfig: firstSlide?.wordcloudConfig || null,
@@ -856,6 +857,7 @@ export default function PresentationEditor({ presentation, setPresentation, onOp
         slideType: slide?.type || null,
         correctAnswer: firstQuestion?.correctAnswer || null,
         topic: firstQuestion?.topic || null,
+        prePost: firstQuestion?.prePost || null,
         hotspotConfig: slide?.hotspotConfig || null,
         pointsConfig: slide?.pointsConfig || null,
         wordcloudConfig: slide?.wordcloudConfig || null,
@@ -1063,6 +1065,7 @@ export default function PresentationEditor({ presentation, setPresentation, onOp
         totalQuestions: questions.length,
         correctAnswer: q.correctAnswer || null,
         topic: q.topic || null,
+        prePost: q.prePost || null,
         quizOptions: getActiveQuizOptionsFromQuestion(q)
       }, (err, ack) => {
         if (err) {
@@ -1229,8 +1232,9 @@ export default function PresentationEditor({ presentation, setPresentation, onOp
     setCodeSlideOpen(true);
   };
 
-  const handleInsertCodeSlide = (title, html) => {
-    const newSlide = { id: `slide-${Date.now()}`, title: title || 'Slide por Código', html };
+  const handleInsertCodeSlide = (title, html, extra) => {
+    // `extra` vem da detecção de votação na importação: { type: 'quiz', quizQuestions }
+    const newSlide = { id: `slide-${Date.now()}`, title: title || 'Slide por Código', html, ...(extra || {}) };
     const newSlides = [...presentation.slides];
     newSlides.splice(templateInsertIndex, 0, newSlide);
     commit({ ...presentation, slides: newSlides });

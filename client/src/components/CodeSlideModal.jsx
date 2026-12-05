@@ -2,7 +2,8 @@ import React, { useState, useMemo, useRef } from 'react';
 import { Code, X, Copy, Check, Sparkles, Plus, FileCode, FileJson, FileText, RefreshCw, AlertCircle, FolderUp, Loader2 } from 'lucide-react';
 import SlideThumbnail from './SlideThumbnail';
 import { bundleLocalFiles } from '../lib/fileBundler';
-import { scaleSlideToCanvas, setSlideScrollable } from '../lib/slideHtmlUtils';
+import { scaleSlideToCanvas, setSlideScrollable, applyInteractivityBadgeToSlideHtml, uniqueId } from '../lib/slideHtmlUtils';
+import { importVotingConsole } from '../lib/votingConsoleImport';
 import { LEGACY_SLIDE_WIDTH, LEGACY_SLIDE_HEIGHT, SLIDE_NATIVE_WIDTH, SLIDE_NATIVE_HEIGHT } from '../lib/canvasConstants';
 
 // Prompt recomendado para copiar e colar em IAs externas (ChatGPT, Claude, Gemini, DeepSeek, etc.)
@@ -86,6 +87,7 @@ export default function CodeSlideModal({ isOpen, onClose, onInsert }) {
     let finalHtml = '';
     let error = null;
     let warning = null;
+    let vote = null; // Quiz ao Vivo criado a partir de um console de votação por mão (ver votingConsoleImport.js)
     let format = activeTab;
 
     try {
@@ -239,6 +241,13 @@ export default function CodeSlideModal({ isOpen, onClose, onInsert }) {
       // cabe em 720px SEM zoom nenhum -- ampliá-lo garante estouro pra fora
       // dos 1080px reais do slide (ver memory project_native_scale_zoom_fix).
       // Não existe fator de zoom fixo que resolva isso de forma genérica.
+      // Slides do deck com console de votação por mão levantada (<div class="vc">):
+      // as perguntas viram Quiz ao Vivo (QR code) em vez de ficarem presas no JS do slide.
+      if (finalHtml && !error && (format === 'html' || format === 'json')) {
+        vote = importVotingConsole(finalHtml, uniqueId);
+        if (vote) finalHtml = vote.html;
+      }
+
       if (finalHtml && !error && !fromBundleImport && (format === 'html' || format === 'json')) {
         finalHtml = scaleSlideToCanvas(finalHtml, LEGACY_SLIDE_WIDTH, LEGACY_SLIDE_HEIGHT, SLIDE_NATIVE_WIDTH, SLIDE_NATIVE_HEIGHT);
       }
@@ -261,7 +270,12 @@ export default function CodeSlideModal({ isOpen, onClose, onInsert }) {
       extractedTitle = 'Slide por Código';
     }
 
-    return { html: finalHtml, title: extractedTitle, error, warning, format };
+    // O ícone "?" entra por último, já no HTML final (depois do auto-ajuste de escala).
+    if (vote && finalHtml && !error) {
+      finalHtml = applyInteractivityBadgeToSlideHtml(finalHtml, vote.quizQuestions.length);
+    }
+
+    return { html: finalHtml, title: extractedTitle, error, warning, format, vote };
   }, [code, customTitle, activeTab, fromBundleImport]);
 
   if (!isOpen) return null;
@@ -333,7 +347,7 @@ export default function CodeSlideModal({ isOpen, onClose, onInsert }) {
 
   const handleInsert = () => {
     if (!processedResult.html || processedResult.error) return;
-    onInsert(processedResult.title, processedResult.html);
+    onInsert(processedResult.title, processedResult.html, processedResult.vote ? { type: 'quiz', quizQuestions: processedResult.vote.quizQuestions } : undefined);
     handleReset();
   };
 
@@ -523,6 +537,12 @@ export default function CodeSlideModal({ isOpen, onClose, onInsert }) {
                 </span>
               )}
             </div>
+
+            {processedResult.vote && (
+              <div style={{ fontSize: '0.75rem', color: '#6ee7b7', background: 'rgba(16, 185, 129, 0.1)', border: '1px solid rgba(16, 185, 129, 0.25)', padding: '0.45rem 0.75rem', borderRadius: '0.4rem', marginBottom: '0.5rem' }}>
+                ✅ Votação detectada: {processedResult.vote.count} pergunta{processedResult.vote.count > 1 ? 's' : ''} {processedResult.vote.mode === 'pre' ? '(pré-teste)' : processedResult.vote.mode === 'post' ? '(pós-teste)' : ''} virará Quiz ao Vivo com QR code. {processedResult.vote.mode ? 'O pré e o pós-teste são comparados no relatório da sessão (as perguntas são pareadas pela ordem). ' : ''}Revise no ícone ? do slide.
+              </div>
+            )}
 
             {processedResult.warning && (
               <div style={{ fontSize: '0.75rem', color: '#fbbf24', background: 'rgba(251, 191, 36, 0.1)', border: '1px solid rgba(251, 191, 36, 0.25)', padding: '0.45rem 0.75rem', borderRadius: '0.4rem', marginBottom: '0.5rem' }}>

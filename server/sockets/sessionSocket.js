@@ -71,7 +71,7 @@ export function setupSocketIO(httpServer) {
     console.log(`🔌 Novo cliente conectado: ${socket.id}`);
 
     // 1. Apresentador cria sessão (exige estar autenticado)
-    socket.on('create_session', async ({ presentationId, title, slideType, correctAnswer, topic, hotspotConfig, pointsConfig, wordcloudConfig, branches, quizOptions, slideTitle, slideNotes, totalSlides, totalQuestions, turmaId }) => {
+    socket.on('create_session', async ({ presentationId, title, slideType, correctAnswer, topic, prePost, hotspotConfig, pointsConfig, wordcloudConfig, branches, quizOptions, slideTitle, slideNotes, totalSlides, totalQuestions, turmaId }) => {
       const userId = await getAuthenticatedUserId(socket);
       if (!userId) {
         return socket.emit('join_error', { message: 'É necessário estar logado para iniciar uma sessão.' });
@@ -109,6 +109,7 @@ export function setupSocketIO(httpServer) {
         // resposta com o tema em session.responses e assim gerar o
         // relatório final de desempenho por assunto (ver sessionAnalytics.js).
         currentTopic: topic || null,
+        currentPrePost: normalizePrePost(prePost),
         currentHotspotConfig: hotspotConfig || null,
         // Pergunta + rótulos das opções da Distribuição de 100 Pontos — ao
         // contrário do gabarito/zona certa do hotspot, não é sigiloso (não há
@@ -334,10 +335,13 @@ export function setupSocketIO(httpServer) {
         // distinção entre "enquete sem certo/errado" e "resposta errada"
         // (ver scoreableEntries em sessionAnalytics.js).
         const correct = session.currentCorrectAnswer ? answer === session.currentCorrectAnswer : undefined;
-        slideData.answers.push({ student: studentName, studentEmail, answer, correct, topic: session.currentTopic || null, timestamp: Date.now() });
+        const prePost = session.currentPrePost || null;
+        slideData.answers.push({ student: studentName, studentEmail, answer, correct, topic: session.currentTopic || null, ...(prePost ? { prePost } : {}), timestamp: Date.now() });
         // Quiz só pontua se o apresentador marcou um gabarito — sem isso continua
         // sendo uma enquete de opinião comum, sem certo/errado (comportamento original).
-        if (session.currentCorrectAnswer) {
+        // Pré-teste é diagnóstico: a resposta fica registrada (e entra na
+        // comparação pré/pós do relatório), mas não gera pontos no ranking.
+        if (session.currentCorrectAnswer && prePost?.phase !== 'pre') {
           scoreResult = scoreAndRecord(session, socket.id, studentName, studentEmail, correct);
         }
       } else if (responseType === 'wordcloud') {
@@ -386,7 +390,7 @@ export function setupSocketIO(httpServer) {
     });
 
     // 4. Apresentador altera slide
-    socket.on('slide_changed', ({ pin, newIndex, slideType, correctAnswer, topic, hotspotConfig, pointsConfig, wordcloudConfig, branches, quizOptions, slideTitle, slideNotes, totalSlides, totalQuestions }) => {
+    socket.on('slide_changed', ({ pin, newIndex, slideType, correctAnswer, topic, prePost, hotspotConfig, pointsConfig, wordcloudConfig, branches, quizOptions, slideTitle, slideNotes, totalSlides, totalQuestions }) => {
       const session = activeSessions.get(pin);
       if (session) {
         commitDwellTime(session);
@@ -394,6 +398,7 @@ export function setupSocketIO(httpServer) {
         session.currentSlideType = slideType || null;
         session.currentCorrectAnswer = correctAnswer || null;
         session.currentTopic = topic || null;
+        session.currentPrePost = normalizePrePost(prePost);
         session.currentHotspotConfig = hotspotConfig || null;
         session.currentPointsConfig = pointsConfig || null;
         session.currentWordcloudConfig = wordcloudConfig || null;
@@ -458,7 +463,7 @@ export function setupSocketIO(httpServer) {
     // pista era "só mudou na minha tela" (ver handleActivateQuizQuestion em
     // PresentationEditor.jsx, que usa socket.timeout(...) pra também pegar o
     // caso de nem chegar resposta nenhuma, ex.: conexão caiu de vez).
-    socket.on('activate_quiz_question', ({ pin, questionIndex, totalQuestions, correctAnswer, topic, quizOptions }, callback) => {
+    socket.on('activate_quiz_question', ({ pin, questionIndex, totalQuestions, correctAnswer, topic, prePost, quizOptions }, callback) => {
       // Diagnóstico temporário (bug "2a pergunta não chega") — confirma se o
       // servidor recebe o evento e se o callback chega a ser chamado, já que
       // o professor está vendo timeout no ack mesmo em sessão nova/recente.
@@ -482,6 +487,7 @@ export function setupSocketIO(httpServer) {
       if (totalQuestions) session.currentTotalQuestions = totalQuestions;
       session.currentCorrectAnswer = correctAnswer || null;
       session.currentTopic = topic || null;
+      session.currentPrePost = normalizePrePost(prePost);
       session.currentQuizOptions = quizOptions || null;
 
       // Nunca inclui o gabarito — mesma regra de sync_slide acima.
@@ -547,6 +553,13 @@ export function setupSocketIO(httpServer) {
 // Pontua uma resposta certa/errada e acumula no placar do aluno. Quanto mais rápido
 // responder (a partir do instante em que o slide atual entrou em cena), mais pontos —
 // mesmo espírito de jogos de quiz ao vivo (Kahoot etc.), sem precisar de lib nova.
+// Marca de pré/pós-teste de uma pergunta (ver prePost em quizQuestions, importação
+// de slides com console de votação): { phase: 'pre'|'post', pair, label }.
+function normalizePrePost(v) {
+  if (!v || (v.phase !== 'pre' && v.phase !== 'post') || !v.pair) return null;
+  return { phase: v.phase, pair: String(v.pair), label: typeof v.label === 'string' ? v.label.slice(0, 200) : '' };
+}
+
 function scoreAndRecord(session, socketId, name, email, correct) {
   const elapsedSeconds = (Date.now() - session.lastSlideChangeAt) / 1000;
   const points = correct ? Math.max(10, 100 - Math.floor(elapsedSeconds) * 3) : 0;
