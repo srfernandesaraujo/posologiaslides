@@ -13,7 +13,9 @@ const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
 // o nome exato disponível pode mudar; se a chave do usuário não tiver acesso
 // a este modelo específico, a chamada falha e quem usa a função já trata
 // isso como best-effort (sem imagem, mas a importação continua normalmente).
-const GEMINI_IMAGE_MODEL = process.env.GEMINI_IMAGE_MODEL || 'gemini-2.5-flash-image';
+const GEMINI_IMAGE_MODEL = process.env.GEMINI_IMAGE_MODEL || 'gemini-3.1-flash-image-preview';
+// Ordem de tentativa: o configurado/padrão e, como reserva, o modelo anterior.
+const GEMINI_IMAGE_MODELS = [...new Set([GEMINI_IMAGE_MODEL, 'gemini-2.5-flash-image'])];
 
 /**
  * Prompt do sistema para geração de slides HTML interativos
@@ -297,19 +299,32 @@ export async function generateEquivalentImage({ prompt, apiKey, userId, scene = 
   if (!effectiveApiKey) throw new Error('Nenhuma chave de API do Gemini configurada.');
 
   const genAI = new GoogleGenerativeAI(effectiveApiKey);
-  const model = genAI.getGenerativeModel({
-    model: GEMINI_IMAGE_MODEL,
-    generationConfig: { responseModalities: ['TEXT', 'IMAGE'] }
-  });
 
   const instruction = scene
     ? `${SCENE_STYLE}\n${context ? `Contexto da aula (mantenha personagens consistentes): ${context}\n` : ''}Cena: ${prompt}`
     : `Crie uma ilustração didática original (não uma foto, um desenho/ilustração vetorial limpo), moderna, com paleta de cores coerente com um slide de apresentação em modo escuro (fundos escuros, cores vibrantes), SEM nenhum texto/letra/número sobreposto na imagem, representando: ${prompt}`;
-  const result = await generateContentWithRetry(model, instruction);
 
-  const parts = result.response.candidates?.[0]?.content?.parts || [];
-  const imagePart = parts.find((p) => p.inlineData?.data);
-  if (!imagePart) throw new Error('O modelo não retornou uma imagem (resposta só com texto ou vazia).');
+  // Tenta o modelo configurado e, se a chave não tiver acesso a ele (ou ele
+  // devolver só texto), cai para o modelo de imagem anterior.
+  let imagePart = null;
+  let lastError = null;
+  for (const modelName of GEMINI_IMAGE_MODELS) {
+    try {
+      const model = genAI.getGenerativeModel({
+        model: modelName,
+        generationConfig: { responseModalities: ['TEXT', 'IMAGE'] }
+      });
+      const result = await generateContentWithRetry(model, instruction);
+      const parts = result.response.candidates?.[0]?.content?.parts || [];
+      imagePart = parts.find((p) => p.inlineData?.data);
+      if (imagePart) break;
+      lastError = new Error(`O modelo ${modelName} não retornou uma imagem (resposta só com texto ou vazia).`);
+    } catch (err) {
+      lastError = err;
+      console.warn(`Imagem: modelo ${modelName} falhou (${err.message}); tentando o próximo, se houver.`);
+    }
+  }
+  if (!imagePart) throw lastError || new Error('O modelo não retornou uma imagem.');
 
   const buffer = Buffer.from(imagePart.inlineData.data, 'base64');
   const mimeType = imagePart.inlineData.mimeType || 'image/png';
