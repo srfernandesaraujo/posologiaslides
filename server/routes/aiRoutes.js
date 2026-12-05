@@ -182,11 +182,31 @@ router.post('/generate-slides', async (req, res) => {
 
 // Rota 2b: Gerar UM slide individual durante o fluxo em lote acionado pelo cliente
 router.post('/generate-slide-step', async (req, res) => {
+  // Um slide com Claude pode levar mais de 100 s; o Cloudflare corta conexões
+  // sem resposta nesse prazo (524, sem cabeçalho CORS -> o navegador mostra
+  // "Failed to fetch"). Então já devolvemos o status 200 e mandamos um espaço
+  // em branco a cada 15 s para manter a conexão viva; o JSON vem no final
+  // (res.json() do cliente ignora o espaço inicial). Erros viajam no corpo
+  // como { success: false, error }, que o cliente já trata.
+  let heartbeat = null;
+  const startHeartbeat = () => {
+    res.status(200).set({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' });
+    res.flushHeaders();
+    res.write(' ');
+    heartbeat = setInterval(() => { if (!res.writableEnded) res.write(' '); }, 15000);
+  };
+  const finish = (payload) => {
+    if (heartbeat) clearInterval(heartbeat);
+    if (!res.writableEnded) res.end(JSON.stringify(payload));
+  };
+  res.on('close', () => { if (heartbeat) clearInterval(heartbeat); });
+
   try {
     const { presentationTitle, slideOutline, index, totalSlides, apiKey, images, previousLayoutTag, lesson, usedIds } = req.body;
     if (!slideOutline) {
       return res.status(400).json({ error: 'O outline do slide é obrigatório.' });
     }
+    startHeartbeat();
 
     const effectiveApiKey = await resolveApiKey(req.user.id, apiKey);
     const claude = await resolveClaude(req.user.id, req.body.llm);
@@ -220,7 +240,7 @@ router.post('/generate-slide-step', async (req, res) => {
       ...(notes ? { notes } : {})
     };
 
-    res.json({
+    finish({
       success: true,
       slide,
       layoutTag: layoutTag || null,
@@ -230,7 +250,8 @@ router.post('/generate-slide-step', async (req, res) => {
     });
   } catch (error) {
     console.error('Erro na rota generate-slide-step:', error);
-    res.status(500).json({ error: 'Falha ao gerar o slide.' });
+    if (heartbeat) finish({ success: false, error: 'Falha ao gerar o slide.' });
+    else res.status(500).json({ error: 'Falha ao gerar o slide.' });
   }
 });
 

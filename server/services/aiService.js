@@ -371,7 +371,7 @@ export async function generateSlideHtml({ claude, slideOutline, presentationTitl
   }
 
   try {
-    const model = getTextModel({ geminiKey: effectiveApiKey, claude, effort: 'high' });
+    const model = getTextModel({ geminiKey: effectiveApiKey, claude, effort: 'medium' });
 
     const isGuiding = slideOutline.type === 'guiding-question' || slideOutline.pattern === 'pergunta-norteadora';
     const noInteractionNeeded = isGuiding || slideOutline.type === 'intro' || slideOutline.type === 'conclusion';
