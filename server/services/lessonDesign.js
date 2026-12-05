@@ -56,6 +56,23 @@ export const SLIDE_CRAFT_RULES = `
 ESCALA DE PROJEÇÃO (o slide é um canvas fixo de 1920x1080, projetado em sala):
 - Texto de corpo >= 24px; rótulos pequenos >= 20px (nada abaixo disso); título 64-80px.
 - O conteúdo termina antes de y=960px. Reserve para dentro dos 1080px qualquer painel que só aparece após um clique (altura fixa, só o texto interno muda). Nada de rolagem.
+LINGUAGEM VISUAL (o que separa uma aula autoral de um slide genérico de IA — siga à risca):
+- SOBRIEDADE: UMA ideia por slide e UM objeto central (um simulador, um diagrama, um painel de medida) ocupando a maior parte da tela. Texto total visível <= 40 palavras fora do objeto central. Proibido: faixa de "tags" ou selos extras no topo, subtítulo que repete o título, grade de cartõezinhos de enfeite, mais de uma caixa de aviso, emojis como decoração. Respiro generoso (margens >= 64px).
+- CABEÇALHO ENXUTO: (a) um rótulo pequeno em mono (JetBrains Mono, 22-26px, MAIÚSCULAS, letter-spacing .14em, cor de destaque) com o ato/assunto; (b) o título em Plus Jakarta Sans 800, 56-72px, line-height 1.05, letter-spacing -.02em, text-wrap:balance, no máximo 2 linhas, escrito como pergunta ou afirmação. Nada mais no cabeçalho.
+- TIPOGRAFIA: títulos e números grandes em 'Plus Jakarta Sans' 700-800; texto corrido em 'Geist' 400-500 (28-34px); rótulos, unidades, fórmulas e valores em 'JetBrains Mono' com font-variant-numeric:tabular-nums. O número-resposta de um cálculo é o herói visual (120-180px, mono), com unidade pequena ao lado.
+- COR COM SIGNIFICADO: fundo quase preto azulado (#0B141B a #101C25), superfícies #14232E com borda 1px #26394A, texto #E8F0F4, texto secundário #9DB2C0. UMA cor de destaque por slide (ciano #2FD3C8 por padrão; roxo #A58BFF, azul #5AA2FF ou verde #8BCB4A para distinguir sistemas/assuntos da aula e usar o mesmo assunto sempre na mesma cor). Semântica fixa: verde-água = meta/ok, laranja #FF8A4C = atenção/desvio, rosa #FF5C7F = fora do limite. Sem neon, sem glassmorphism, sem gradiente chamativo; no máximo um brilho radial muito sutil no fundo.
+- OBJETO CENTRAL COMO "LAUDO": superfície arredondada (radius 20px, borda 1px, sem sombra pesada) com uma barra de cabeçalho mono em MAIÚSCULAS (ex.: "CÁLCULO · COCKCROFT-GAULT") e o conteúdo abaixo. Faixas de referência (barra com zona-alvo e marcador do valor), curvas e diagramas são desenhados em SVG/canvas próprios, com rótulos de 22px+ e a zona-alvo destacada.
+- INTERAÇÃO DISCRETA: a votação/palpite é uma linha de botões grandes (pill com borda 2px) e o resultado aparece no próprio objeto central; o botão principal tem UMA cor sólida (a de destaque), texto escuro, radius 14px, e fica no fluxo do painel. Depois do último clique aparece a frase de fechamento em destaque tipográfico, não em caixa.
+- RODAPÉ: uma única linha mono de 22px em texto secundário (assunto · fonte curta), no fluxo, nunca sobre o conteúdo.
+
+ESTRUTURA DE LAYOUT (defeito mais comum: elementos sobrepostos ou vazando do slide — evite):
+- A raiz é um grid/flex em COLUNA com 3 faixas: header (auto) / área central (1fr, min-height:0) / footer (auto). O footer é a última faixa do fluxo, NUNCA position:absolute sobre o conteúdo. padding de 48-64px e gap entre as faixas.
+- Dentro da área central use CSS grid/flex com colunas definidas (ex.: grid-template-columns: 1fr 1fr) e min-width:0 / min-height:0 nos filhos. Botões de ação ficam DENTRO do fluxo do painel a que pertencem (no fim da coluna), nunca soltos no canto do slide.
+- position:absolute só para decoração de fundo e para marcadores sobre uma imagem/diagrama (dentro de um contêiner position:relative com tamanho próprio). Cards, listas, botões e textos NUNCA são absolute: empilhamento fora do fluxo gera sobreposição.
+- Conteúdo que aparece após clique/votação ocupa um espaço RESERVADO (altura fixa ou grid-row fixa); não use altura 0 -> auto que empurre ou sobreponha o resto. Listas longas: no máximo 5 itens visíveis por coluna, ou reduza o texto (nada de rolagem).
+- Um painel/cartão não pode cobrir outro: se dois blocos dividem a mesma área (ex.: pergunta e simulador), alterne com display:none/block ou uma transição de opacity no MESMO contêiner de grid, nunca dois blocos absolutos empilhados com um meio transparente por trás.
+- Antes de responder, percorra mentalmente o slide a 1920x1080 em cada estado (inicial, após votar, após revelar) e confira: nada ultrapassa y=960px, nada se sobrepõe ao footer, nenhum texto é cortado.
+
 - Contraste alto (fundo escuro, texto claro). Verde = meta atingida/ok, âmbar = atenção, vermelho = fora/erro, ciano = neutro informativo. NUNCA só cor: acompanhe de texto ou ícone.
 - Elementos clicáveis precisam de pista visual (borda, cursor:pointer, rótulo "clique"/"?").
 
@@ -248,7 +265,8 @@ export function lintSlideHtml(html, { expectsInteraction = true, usedIds = new S
 
   // 6) Ids que colidem com os de slides já gerados da mesma apresentação.
   const ids = [...html.matchAll(/\bid\s*=\s*["']([^"']+)["']/g)].map((x) => x[1]);
-  const dup = ids.filter((id) => usedIds.has(id));
+  // "slide-container" é o id raiz que o prompt exige em TODO slide: repetir é esperado.
+  const dup = ids.filter((id) => id !== 'slide-container' && usedIds.has(id));
   if (dup.length) warnings.push(`Ids já usados em outro slide: ${[...new Set(dup)].slice(0, 5).join(', ')}.`);
 
   // 7) __slideOwnsKeys sem etapas (travaria as setas) e etapas sem __slideOwnsKeys.

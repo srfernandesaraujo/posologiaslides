@@ -24,14 +24,14 @@ Sua missão é gerar páginas HTML completas, modernas e extremamente interativa
 
 REGRAS DE DESIGN E CONTEÚDO:
 1. Cada slide deve ser um bloco HTML independente com CSS inline ou dentro de <style> e JavaScript funcional dentro de <script>.
-2. DESIGN PREMIUM: Use dark mode elegante, glassmorphism (backdrop-filter: blur), sombras neon sutis, tipografia moderna (Plus Jakarta Sans/Inter), gradientes vibrantes (roxo, azul-ciano, esmeralda, âmbar) e contraste alto para legibilidade em projeções.
+2. DESIGN AUTORAL E SÓBRIO: dark mode elegante e contido, tipografia Plus Jakarta Sans (títulos), Geist (texto) e JetBrains Mono (rótulos/números), uma cor de destaque por slide e contraste alto para projeção. NADA de glassmorphism, neon ou gradientes chamativos: siga a seção "LINGUAGEM VISUAL" das regras de projeção.
 3. ELEMENTOS INTERATIVOS OBRIGATÓRIOS:
    - Gráficos interativos usando Chart.js (com <canvas id="..." data-chart="..."> e inicialização script).
    - Componentes interativos nativos em JS (ex: abas alternáveis, simuladores com <input type="range"> que alteram valores/gráficos em tempo real, flashcards giratórios, simuladores numéricos/calculadoras, botões com animação).
    - Diagramas limpos com SVG ou Mermaid.js.
 4. ESTRUTURA DO SLIDE:
    - Container principal com id="slide-container" (100% largura e altura do viewport de slide).
-   - Header com título impactante e tag da categoria.
+   - Header enxuto: rótulo mono pequeno do assunto + título (ver "LINGUAGEM VISUAL"); sem tags extras.
    - Área central responsiva — o layout de colunas (texto à esquerda + gráfico/simulador à direita) é APENAS UMA das opções possíveis, ver regra 8; não é o padrão a repetir em todo slide.
    - Footer com indicação sutil do tópico.
 5. SEM DEPENDÊNCIAS EXTERNAS COMPLEXAS além de Chart.js e Fontes. Todo a interatividade JS deve ser limpa e sem erros.
@@ -371,7 +371,7 @@ export async function generateSlideHtml({ claude, slideOutline, presentationTitl
   }
 
   try {
-    const model = getTextModel({ geminiKey: effectiveApiKey, claude, effort: 'medium' });
+    const model = getTextModel({ geminiKey: effectiveApiKey, claude, effort: 'high' });
 
     const isGuiding = slideOutline.type === 'guiding-question' || slideOutline.pattern === 'pergunta-norteadora';
     const noInteractionNeeded = isGuiding || slideOutline.type === 'intro' || slideOutline.type === 'conclusion';
