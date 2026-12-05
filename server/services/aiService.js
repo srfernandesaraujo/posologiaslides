@@ -1,6 +1,7 @@
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { getBucket } from './firebaseAdmin.js';
 import { getTextModel } from './llmProvider.js';
+import { resolveStyle } from './lessonStyles.js';
 import {
   PEDAGOGY_RULES, SLIDE_CRAFT_RULES, SLIDE_OUTPUT_FORMAT,
   outlineSchemaDescription, buildOutlineRules, describeFacts,
@@ -102,7 +103,7 @@ async function generateContentWithRetry(model, parts, retries = 3) {
   }
 }
 
-export async function generatePresentationOutline({ claude, prompt, materials, numSlides = 5, apiKey, images, audience, durationMinutes, caseThread, wantGuidingQuestions, wantPolls }) {
+export async function generatePresentationOutline({ claude, prompt, materials, numSlides = 5, apiKey, images, audience, durationMinutes, caseThread, wantGuidingQuestions, wantPolls, style }) {
   const effectiveApiKey = apiKey || process.env.GEMINI_API_KEY;
 
   if (!effectiveApiKey && !claude?.apiKey) {
@@ -114,7 +115,7 @@ export async function generatePresentationOutline({ claude, prompt, materials, n
 
     const fullPrompt = `
     Você é um professor-designer de aulas. Monte o ROTEIRO (plano) de uma aula interativa com EXATAMENTE ${numSlides} slides, seguindo o método abaixo. O professor vai aprovar este plano antes de os slides serem construídos.
-    ${buildOutlineRules({ count: numSlides, audience, durationMinutes, caseThread, wantGuidingQuestions, wantPolls })}
+    ${buildOutlineRules({ count: numSlides, audience, durationMinutes, caseThread, wantGuidingQuestions, wantPolls, style })}
 
     TEMA/PROMPT: "${prompt}"
     ${materialsBlock(materials)}
@@ -138,7 +139,7 @@ export async function generatePresentationOutline({ claude, prompt, materials, n
 // IA inventar os ${numSlides} slides só a partir de um tema geral vago, cada
 // slide do outline é ancorado na instrução/material específico que o usuário
 // deu pra aquele slide, usando o tema geral só como pano de fundo de tom/coesão.
-export async function generateOutlineFromSlidePrompts({ claude, theme, materials, numSlides, slidesConfig, apiKey, audience, durationMinutes, caseThread, wantPolls }) {
+export async function generateOutlineFromSlidePrompts({ claude, theme, materials, numSlides, slidesConfig, apiKey, audience, durationMinutes, caseThread, wantPolls, style }) {
   const effectiveApiKey = apiKey || process.env.GEMINI_API_KEY;
   const count = slidesConfig.length || numSlides;
 
@@ -159,7 +160,7 @@ export async function generateOutlineFromSlidePrompts({ claude, theme, materials
     Você é um professor-designer de aulas. Monte o ROTEIRO de uma aula com EXATAMENTE ${count} slides.
 
     IMPORTANTE: o professor deu uma instrução e/ou material ESPECÍFICO para cada slide (abaixo, na ordem final). Cada slide do roteiro é fiel PRIMEIRO à instrução/material daquele slide; o tema geral serve só de pano de fundo. Como o número e a ordem dos slides são fixados pelo professor, NÃO acrescente slides de pergunta norteadora: incorpore a pergunta norteadora ao slide de abertura de cada assunto (campo "prediction").
-    ${buildOutlineRules({ count, audience, durationMinutes, caseThread, wantGuidingQuestions: false, wantPolls })}
+    ${buildOutlineRules({ count, audience, durationMinutes, caseThread, wantGuidingQuestions: false, wantPolls, style })}
 
     TEMA GERAL: "${theme}"
     ${materialsBlock(materials)}
@@ -290,18 +291,14 @@ export async function generateOutlineFromImport({ claude, pages, pdfBuffer, apiK
 // (modelo indisponível pra esta chave, resposta sem imagem, erro de rede)
 // como "sem imagem desta vez" — a importação inteira NUNCA trava por causa
 // disto, só o slide específico fica sem a imagem gerada.
-// Estilo único das ilustrações de palco: todas as cenas de uma aula saem com a
-// mesma linguagem (paleta do slide, traço editorial, área livre para controles).
-const SCENE_STYLE = `Ilustração editorial digital, estilo limpo e sóbrio de livro-texto moderno (não foto, não cartoon infantil), paleta escura azul-petróleo com UM acento ciano e tons suaves de pele/tecido quando houver pessoas, iluminação suave, anatomia e objetos corretos e plausíveis. Composição horizontal 16:9. Deixe cerca de 40% da imagem como área calma e escura (sem detalhes) em um dos lados, onde serão colocados controles. NENHUM texto, letra, número, rótulo ou logotipo na imagem.`;
-
-export async function generateEquivalentImage({ prompt, apiKey, userId, scene = false, context = '' }) {
+export async function generateEquivalentImage({ prompt, apiKey, userId, scene = false, context = '', style }) {
   const effectiveApiKey = apiKey || process.env.GEMINI_API_KEY;
   if (!effectiveApiKey) throw new Error('Nenhuma chave de API do Gemini configurada.');
 
   const genAI = new GoogleGenerativeAI(effectiveApiKey);
 
   const instruction = scene
-    ? `${SCENE_STYLE}\n${context ? `Contexto da aula (mantenha personagens consistentes): ${context}\n` : ''}Cena: ${prompt}`
+    ? `${resolveStyle(style).image} NENHUM texto, letra, número, rótulo ou logotipo na imagem.\n${context ? `Contexto da aula (mantenha personagens consistentes): ${context}\n` : ''}Cena: ${prompt}`
     : `Crie uma ilustração didática original (não uma foto, um desenho/ilustração vetorial limpo), moderna, com paleta de cores coerente com um slide de apresentação em modo escuro (fundos escuros, cores vibrantes), SEM nenhum texto/letra/número sobreposto na imagem, representando: ${prompt}`;
 
   // Tenta o modelo configurado e, se a chave não tiver acesso a ele (ou ele
@@ -393,6 +390,7 @@ export async function generateSlideHtml({ claude, slideOutline, presentationTitl
   try {
     const model = getTextModel({ geminiKey: effectiveApiKey, claude, effort: 'high' });
 
+    const styleInfo = resolveStyle(lesson?.style);
     const isGuiding = slideOutline.type === 'guiding-question' || slideOutline.pattern === 'pergunta-norteadora';
     const noInteractionNeeded = isGuiding || slideOutline.type === 'intro' || slideOutline.type === 'conclusion';
     const lessonBlock = lesson ? `
@@ -410,6 +408,7 @@ export async function generateSlideHtml({ claude, slideOutline, presentationTitl
     ${SYSTEM_PROMPT}
     ${SLIDE_CRAFT_RULES}
     ${PEDAGOGY_RULES}
+    ${styleInfo.visual}
     ${lessonBlock}
     ${describeFacts(lesson?.facts, slideOutline.factIds)}
 
@@ -427,7 +426,10 @@ export async function generateSlideHtml({ claude, slideOutline, presentationTitl
     ${slideOutline.auditNote ? '- Nota de auditoria do conteúdo original (leve em conta e sinalize no roteiro de fala): ' + slideOutline.auditNote : ''}
     ${guidingBlock}
     ${previousLayoutTag ? `\n    ATENÇÃO — VARIEDADE: o slide anterior já usou o tratamento visual "${previousLayoutTag}". Este slide é PROIBIDO de repetir esse tratamento.` : ''}
-    ${slideOutline.sceneImageUrl ? `\n    ILUSTRAÇÃO DE PALCO (aprovada pelo professor, já gerada): <img src="${slideOutline.sceneImageUrl}" alt="${String(slideOutline.scenePrompt || slideOutline.title).replace(/"/g, '&quot;').slice(0, 160)}"/>. Ela é o PALCO do slide: ocupe com ela um lado (cerca de 55-60% da largura, altura total da área central, object-fit:cover, cantos de 20px) OU use-a como fundo de toda a área central com um degradê escuro sobre a metade onde ficam os controles. A imagem tem uma área calma e escura de cerca de 40% num dos lados: coloque os controles/valores/painel de medida nessa área (ou sobre um painel semitransparente escuro), nunca sobre o rosto/órgão principal. A ilustração NÃO substitui a interação: o slide continua com o simulador/votação/cálculo de sempre, só que ancorado na cena. Use o <img> exatamente com esse src, sem mudar a URL. Se quiser pontos clicáveis sobre a imagem, ponha-os num contêiner position:relative que envolva a <img>, com pointer-events:none na camada decorativa.` : ''}
+    ${slideOutline.sceneImageUrl ? `
+    ILUSTRAÇÃO DE PALCO (aprovada pelo professor, já gerada): <img src="${slideOutline.sceneImageUrl}" alt="${String(slideOutline.scenePrompt || slideOutline.title).replace(/"/g, '&quot;').slice(0, 160)}"/>. Use o <img> exatamente com esse src.
+    COMO USAR A IMAGEM NESTE ESTILO — ${styleInfo.frame}
+    A imagem tem uma área calma de cerca de 40% num dos lados: ali ficam controles, valores e painel de medida, nunca sobre o rosto/órgão principal. A ilustração NÃO substitui a interação: o slide continua com o simulador/votação/cálculo, ancorado na cena (pontos clicáveis numerados, destaque de regiões, instrumento que reage). NUNCA anime partículas ou efeitos sobre um elemento parado da foto: a animação é do próprio instrumento ou fica nas áreas livres. Pontos clicáveis ficam num contêiner position:relative que envolve a imagem, camada decorativa com pointer-events:none.` : ''}
     ${slideOutline.imageUrl ? `\n    IMAGEM: esta página do material original tinha uma foto/diagrama (contexto: "${slideOutline.imagePrompt}") — foi gerada/encontrada uma imagem equivalente. INCLUA-A com <img src="${slideOutline.imageUrl}" alt="..." style="..."/> em destaque e coloque camadas interativas por cima (pontos clicáveis numerados, rótulos, destaque de áreas) em vez de deixá-la como decoração. Camadas sobre a imagem: pointer-events:none, exceto os pontos clicáveis.` : (slideOutline.hasImage && slideOutline.imagePrompt ? `\n    CONTEXTO VISUAL (sem imagem disponível): a página original tinha uma foto/diagrama mostrando: "${slideOutline.imagePrompt}". Recrie a ideia como diagrama/SVG próprio rico e interativo, nunca como esquema genérico.` : '')}
 
     Instruções técnicas:

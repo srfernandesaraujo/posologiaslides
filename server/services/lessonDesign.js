@@ -1,4 +1,5 @@
 import vm from 'node:vm';
+import { resolveStyle } from './lessonStyles.js';
 
 // Método de construção de aula derivado da skill "revisao-slides-aula" (fases
 // de análise, auditoria de conteúdo, plano, construção, autocrítica de
@@ -128,8 +129,10 @@ export function outlineSchemaDescription(count) {
 Com EXATAMENTE ${count} itens em "slides".`;
 }
 
-export function buildOutlineRules({ count, audience, durationMinutes, caseThread, wantGuidingQuestions = true, wantPolls = true }) {
+export function buildOutlineRules({ count, audience, durationMinutes, caseThread, wantGuidingQuestions = true, wantPolls = true, style }) {
+  const st = resolveStyle(style);
   const extra = [];
+  if (st.narrative) extra.push(`ESTILO DA AULA — ${st.label}. ${st.narrative}`);
   if (audience) extra.push(`Público: ${audience}.`);
   if (durationMinutes) extra.push(`Duração da aula: ${durationMinutes} minutos (some "minutes" dos slides e fique perto disso; marque "essential": false nos slides que podem ser cortados se faltar tempo).`);
   if (caseThread) extra.push(`CASO-FIO informado pelo professor (use-o, não invente outro): ${caseThread}`);
@@ -142,7 +145,7 @@ ${wantGuidingQuestions ? '- Antes de cada ato novo (exceto o primeiro, que já a
 ${wantPolls ? '- Use votação por mão levantada em pelo menos dois slides em que a turma tem de se posicionar.' : ''}
 - Preencha "facts" com TODO número, meta, dose ou limiar que aparecerá nos slides (fonte única da verdade). Se não tiver fonte nomeável, não crie o fato; se for simplificação, status "estimativa-didatica". Cada slide lista em "factIds" os fatos que usa.
 - Varie o "pattern": nenhum padrão pode se repetir em slides consecutivos e nenhum slide (exceto intro, guiding-question e conclusion) pode ser só texto.
-- "scenePrompt": em cerca de metade dos slides (casos clínicos, anatomia, mecanismo, órgão-alvo, paciente), descreva a cena de uma ilustração editorial que servirá de palco ao slide; o mesmo paciente-fio deve ser descrito sempre do mesmo jeito. Nos demais, null.
+- "scenePrompt": a imagem é o PALCO do slide (hiperrealista, gerada por IA, sem texto). Preencha em todo slide em que uma cena real ajuda: caso/paciente, anatomia, órgão-alvo, mecanismo celular/molecular (descreva o cenário real, ex.: parede bacteriana em corte, receptor na membrana), objeto/medicamento. Use null só em slide de cálculo/gráfico puro, votação abstrata e pergunta norteadora. Descreva o PACIENTE-FIO sempre igual (sexo, idade, roupa, objeto-chave) e o que aparece, onde, e o enquadramento. Nada de texto na imagem. A descrição vai para um gerador de imagens, então seja concreta (1-3 frases).
 - "interactiveElement" tem que descrever a MECÂNICA (entradas, regra/fórmula, saídas), não só "um gráfico interativo".
 ${extra.join('\n')}
 `;

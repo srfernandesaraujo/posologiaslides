@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Sparkles, Upload, Link, FileText, X, Loader2, Image as ImageIcon, FileUp, ClipboardPaste } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { LLM_OPTIONS, getLlmChoice, setLlmChoice } from '../lib/llmChoice';
+import { LESSON_STYLE_OPTIONS, getLessonStyle, setLessonStyle } from '../lib/lessonStyle';
 
 export default function AIModalGenerator({ isOpen, onClose, onGenerate }) {
   // 'generate' = criar do zero (fluxo original); 'import' = reproduzir um PDF
@@ -26,6 +27,7 @@ export default function AIModalGenerator({ isOpen, onClose, onGenerate }) {
   // Contexto pedagógico da aula (método de revisão de aulas): público, duração,
   // caso-fio e os dois tipos de slide que a skill trata como regra do professor.
   const [llm, setLlm] = useState(getLlmChoice);
+  const [lessonStyle, setLessonStyleState] = useState(getLessonStyle);
   const [audience, setAudience] = useState('');
   const [durationMinutes, setDurationMinutes] = useState('');
   const [caseThread, setCaseThread] = useState('');
@@ -168,7 +170,8 @@ export default function AIModalGenerator({ isOpen, onClose, onGenerate }) {
       caseThread: outline.caseThread || caseThread || null,
       learningObjectives: Array.isArray(outline.learningObjectives) ? outline.learningObjectives : [],
       facts: Array.isArray(outline.facts) ? outline.facts : [],
-      audience: audience || null
+      audience: audience || null,
+      style: lessonStyle
     };
 
     for (let i = 0; i < total; i++) {
@@ -244,7 +247,7 @@ export default function AIModalGenerator({ isOpen, onClose, onGenerate }) {
       const res = await apiFetch('/api/ai/generate-scene-image', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt: sl.scenePrompt, context, apiKey })
+        body: JSON.stringify({ prompt: sl.scenePrompt, context, apiKey, style: lessonStyle })
       });
       const data = await res.json();
       if (!data.success) throw new Error(data.error || 'Falha ao gerar a ilustração.');
@@ -319,7 +322,8 @@ export default function AIModalGenerator({ isOpen, onClose, onGenerate }) {
           audience: audience.trim() || undefined,
           durationMinutes: Number(durationMinutes) || undefined,
           caseThread: caseThread.trim() || undefined,
-          wantGuidingQuestions, wantPolls
+          wantGuidingQuestions, wantPolls,
+          style: lessonStyle
         })
       });
       const outlineData = await outlineRes.json();
@@ -725,6 +729,18 @@ export default function AIModalGenerator({ isOpen, onClose, onGenerate }) {
               <span style={{ fontSize: '0.85rem', fontWeight: 700, color: '#38bdf8', display: 'block', marginBottom: '0.75rem' }}>
                 Método de aula (opcional, melhora muito o resultado)
               </span>
+              <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: '#9ca3af', marginBottom: '0.3rem' }}>Estilo da aula (identidade visual, narrativa e tipo de imagem)</label>
+              <select
+                className="chat-input"
+                style={{ width: '100%', marginBottom: '0.3rem' }}
+                value={lessonStyle}
+                onChange={(e) => { setLessonStyleState(e.target.value); setLessonStyle(e.target.value); }}
+              >
+                {LESSON_STYLE_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+              </select>
+              <p style={{ fontSize: '0.72rem', color: '#6b7280', margin: '0 0 0.75rem' }}>
+                {LESSON_STYLE_OPTIONS.find((o) => o.value === lessonStyle)?.hint}
+              </p>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '0.75rem' }}>
                 <input className="chat-input" placeholder="Público (ex.: 5º período de Farmácia)" value={audience} onChange={(e) => setAudience(e.target.value)} />
                 <input className="chat-input" type="number" min="10" max="240" placeholder="Duração da aula (min)" value={durationMinutes} onChange={(e) => setDurationMinutes(e.target.value)} />

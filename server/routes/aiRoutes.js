@@ -38,8 +38,9 @@ export async function resolveClaude(userId, llm) {
 // Contexto da aula (tese, caso-fio, objetivos, fatos numéricos) que acompanha
 // cada slide gerado — vem do outline aprovado pelo professor. Os fatos são a
 // "fonte única de números" do método de revisão de aulas.
-function lessonFromOutline(outline, audience) {
+function lessonFromOutline(outline, audience, style) {
   return {
+    style: style || null,
     thesis: outline.thesis || null,
     caseThread: outline.caseThread || null,
     learningObjectives: Array.isArray(outline.learningObjectives) ? outline.learningObjectives : [],
@@ -51,7 +52,7 @@ function lessonFromOutline(outline, audience) {
 // Rota 1: Gerar Outline da Apresentação
 router.post('/generate-outline', async (req, res) => {
   try {
-    const { prompt, materials, numSlides, apiKey, images, slidesConfig, audience, durationMinutes, caseThread, wantGuidingQuestions, wantPolls } = req.body;
+    const { prompt, materials, numSlides, apiKey, images, slidesConfig, audience, durationMinutes, caseThread, wantGuidingQuestions, wantPolls, style } = req.body;
     if (!prompt) {
       return res.status(400).json({ error: 'O prompt principal é obrigatório.' });
     }
@@ -62,8 +63,8 @@ router.post('/generate-outline', async (req, res) => {
     // individual, ancora o outline nessas instruções em vez do tema genérico.
     const hasPerSlideConfig = Array.isArray(slidesConfig) && slidesConfig.some((s) => (s?.prompt || '').trim() || (s?.materialText || '').trim());
     const { outline, warning } = hasPerSlideConfig
-      ? await generateOutlineFromSlidePrompts({ theme: prompt, materials, numSlides, slidesConfig, apiKey: effectiveApiKey, claude, audience, durationMinutes, caseThread, wantPolls })
-      : await generatePresentationOutline({ prompt, materials, numSlides, apiKey: effectiveApiKey, claude, images, audience, durationMinutes, caseThread, wantGuidingQuestions, wantPolls });
+      ? await generateOutlineFromSlidePrompts({ theme: prompt, materials, numSlides, slidesConfig, apiKey: effectiveApiKey, claude, audience, durationMinutes, caseThread, wantPolls, style })
+      : await generatePresentationOutline({ prompt, materials, numSlides, apiKey: effectiveApiKey, claude, images, audience, durationMinutes, caseThread, wantGuidingQuestions, wantPolls, style });
     res.json({ success: true, outline, warning: warning || null });
   } catch (error) {
     console.error('Erro na rota generate-outline:', error);
@@ -117,7 +118,7 @@ router.post('/generate-slides', async (req, res) => {
     // outro dado do slide anterior é reaproveitado, mantém o custo baixo.
     let previousLayoutTag = null;
     const usedIds = [];
-    const lesson = lessonFromOutline(outline, req.body.audience);
+    const lesson = lessonFromOutline(outline, req.body.audience, req.body.style);
     for (let i = 0; i < outline.slides.length; i++) {
       const slideInfo = outline.slides[i];
       // Imagem anexada especificamente a este slide (ver AIModalGenerator,
@@ -188,7 +189,7 @@ function isOwnStorageUrl(url) {
 // aprovação do plano, com botão de regerar). Devolve { url }.
 router.post('/generate-scene-image', async (req, res) => {
   try {
-    const { prompt, context, apiKey } = req.body;
+    const { prompt, context, apiKey, style } = req.body;
     if (!prompt || typeof prompt !== 'string' || prompt.trim().length < 5) {
       return res.status(400).json({ error: 'Descreva a cena da ilustração.' });
     }
@@ -198,6 +199,7 @@ router.post('/generate-scene-image', async (req, res) => {
       apiKey: effectiveApiKey,
       userId: req.user.id,
       scene: true,
+      style,
       context: typeof context === 'string' ? context.slice(0, 600) : ''
     });
     res.json({ success: true, url });
