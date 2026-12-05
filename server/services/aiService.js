@@ -1,5 +1,11 @@
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { getBucket } from './firebaseAdmin.js';
+import { getTextModel } from './llmProvider.js';
+import {
+  PEDAGOGY_RULES, SLIDE_CRAFT_RULES, SLIDE_OUTPUT_FORMAT,
+  outlineSchemaDescription, buildOutlineRules, describeFacts,
+  splitSlideResponse, lintSlideHtml
+} from './lessonDesign.js';
 
 const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
 // Modelo com geração de imagem nativa (recurso recente/experimental do
@@ -94,37 +100,25 @@ async function generateContentWithRetry(model, parts, retries = 3) {
   }
 }
 
-export async function generatePresentationOutline({ prompt, materials, numSlides = 5, apiKey, images }) {
+export async function generatePresentationOutline({ claude, prompt, materials, numSlides = 5, apiKey, images, audience, durationMinutes, caseThread, wantGuidingQuestions, wantPolls }) {
   const effectiveApiKey = apiKey || process.env.GEMINI_API_KEY;
 
-  if (!effectiveApiKey) {
+  if (!effectiveApiKey && !claude?.apiKey) {
     return { outline: generateFallbackOutline(prompt, numSlides), warning: 'Nenhuma chave de API do Gemini configurada. Exibindo conteúdo de exemplo — configure sua chave em Configurações para gerar conteúdo real.' };
   }
 
   try {
-    const genAI = new GoogleGenerativeAI(effectiveApiKey);
-    const model = genAI.getGenerativeModel({ model: GEMINI_MODEL });
+    const model = getTextModel({ geminiKey: effectiveApiKey, claude, effort: 'medium' });
 
     const fullPrompt = `
-    Baseado no seguinte tema e materiais, gere um roteiro (outline) de apresentação com ${numSlides} slides.
-    TEMA/PROMPT: "${prompt}"
-    MATERIAIS ADICIONAIS: "${materials || 'Nenhum material fornecido'}"
+    Você é um professor-designer de aulas. Monte o ROTEIRO (plano) de uma aula interativa com EXATAMENTE ${numSlides} slides, seguindo o método abaixo. O professor vai aprovar este plano antes de os slides serem construídos.
+    ${buildOutlineRules({ count: numSlides, audience, durationMinutes, caseThread, wantGuidingQuestions, wantPolls })}
 
-    Responda EXCLUSIVAMENTE em formato JSON VÁLIDO no seguinte esquema:
-    {
-      "title": "Título da Apresentação",
-      "description": "Descrição curta do tema",
-      "slides": [
-        {
-          "index": 1,
-          "title": "Título do Slide 1",
-          "subtitle": "Subtítulo do Slide 1",
-          "type": "intro|chart|dashboard|simulator|comparison|conclusion",
-          "keyPoints": ["Ponto 1", "Ponto 2", "Ponto 3"],
-          "interactiveElement": "Descrição do elemento interativo (ex: gráfico de pizza interativo de custos)"
-        }
-      ]
-    }
+    TEMA/PROMPT: "${prompt}"
+    ${materialsBlock(materials)}
+
+    Responda EXCLUSIVAMENTE em JSON VÁLIDO, neste esquema:
+    ${outlineSchemaDescription(numSlides)}
     `;
 
     const result = await generateContentWithRetry(model, buildParts(fullPrompt, images));
@@ -142,17 +136,16 @@ export async function generatePresentationOutline({ prompt, materials, numSlides
 // IA inventar os ${numSlides} slides só a partir de um tema geral vago, cada
 // slide do outline é ancorado na instrução/material específico que o usuário
 // deu pra aquele slide, usando o tema geral só como pano de fundo de tom/coesão.
-export async function generateOutlineFromSlidePrompts({ theme, materials, numSlides, slidesConfig, apiKey }) {
+export async function generateOutlineFromSlidePrompts({ claude, theme, materials, numSlides, slidesConfig, apiKey, audience, durationMinutes, caseThread, wantPolls }) {
   const effectiveApiKey = apiKey || process.env.GEMINI_API_KEY;
   const count = slidesConfig.length || numSlides;
 
-  if (!effectiveApiKey) {
+  if (!effectiveApiKey && !claude?.apiKey) {
     return { outline: generateFallbackOutline(theme, count), warning: 'Nenhuma chave de API do Gemini configurada. Exibindo conteúdo de exemplo — configure sua chave em Configurações para gerar conteúdo real.' };
   }
 
   try {
-    const genAI = new GoogleGenerativeAI(effectiveApiKey);
-    const model = genAI.getGenerativeModel({ model: GEMINI_MODEL });
+    const model = getTextModel({ geminiKey: effectiveApiKey, claude, effort: 'medium' });
 
     const slidesBlock = slidesConfig.map((s, i) => {
       const instruction = (s.prompt || '').trim() || '(nenhuma instrução específica — use o tema geral e bom senso para este slide)';
@@ -161,9 +154,10 @@ export async function generateOutlineFromSlidePrompts({ theme, materials, numSli
     }).join('\n\n');
 
     const fullPrompt = `
-    Baseado no tema geral abaixo, gere um roteiro (outline) de apresentação com EXATAMENTE ${count} slides.
+    Você é um professor-designer de aulas. Monte o ROTEIRO de uma aula com EXATAMENTE ${count} slides.
 
-    IMPORTANTE: o usuário forneceu uma instrução e/ou material de apoio ESPECÍFICO para cada slide individualmente (ver abaixo, na ordem final da apresentação). Cada slide do outline deve ser fiel PRIMEIRO à instrução/material daquele slide específico — o tema geral serve só de pano de fundo pra manter tom e coesão entre os slides, NUNCA para substituir o que o usuário pediu pontualmente para um slide.
+    IMPORTANTE: o professor deu uma instrução e/ou material ESPECÍFICO para cada slide (abaixo, na ordem final). Cada slide do roteiro é fiel PRIMEIRO à instrução/material daquele slide; o tema geral serve só de pano de fundo. Como o número e a ordem dos slides são fixados pelo professor, NÃO acrescente slides de pergunta norteadora: incorpore a pergunta norteadora ao slide de abertura de cada assunto (campo "prediction").
+    ${buildOutlineRules({ count, audience, durationMinutes, caseThread, wantGuidingQuestions: false, wantPolls })}
 
     TEMA GERAL: "${theme}"
     ${materialsBlock(materials)}
@@ -173,21 +167,8 @@ export async function generateOutlineFromSlidePrompts({ theme, materials, numSli
     ${slidesBlock}
     """
 
-    Responda EXCLUSIVAMENTE em formato JSON VÁLIDO, com EXATAMENTE ${count} itens em "slides" (um por instrução acima, na mesma ordem), no seguinte esquema:
-    {
-      "title": "Título da Apresentação",
-      "description": "Descrição curta do tema",
-      "slides": [
-        {
-          "index": 1,
-          "title": "Título do Slide 1 (baseado na instrução do slide 1)",
-          "subtitle": "Subtítulo do Slide 1",
-          "type": "intro|chart|dashboard|simulator|comparison|conclusion",
-          "keyPoints": ["Ponto 1", "Ponto 2", "Ponto 3"],
-          "interactiveElement": "Descrição do elemento interativo que melhor representa o conteúdo pedido para este slide"
-        }
-      ]
-    }
+    Responda EXCLUSIVAMENTE em JSON VÁLIDO, neste esquema:
+    ${outlineSchemaDescription(count)}
     `;
 
     const result = await generateContentWithRetry(model, fullPrompt);
@@ -220,21 +201,22 @@ export async function generateOutlineFromSlidePrompts({ theme, materials, numSli
 // embutidos em cada página, não só ler o texto ao redor deles (ver
 // MAX_INLINE_PDF_BYTES em aiRoutes.js — omitido pra arquivos grandes demais,
 // caindo de volta pro modo só-texto de antes).
-export async function generateOutlineFromImport({ pages, pdfBuffer, apiKey }) {
+export async function generateOutlineFromImport({ claude, pages, pdfBuffer, apiKey }) {
   const effectiveApiKey = apiKey || process.env.GEMINI_API_KEY;
 
-  if (!effectiveApiKey) {
+  if (!effectiveApiKey && !claude?.apiKey) {
     return { outline: generateFallbackImportOutline(pages), warning: 'Nenhuma chave de API do Gemini configurada. Exibindo conteúdo de exemplo — configure sua chave em Configurações para gerar conteúdo real.' };
   }
 
   try {
-    const genAI = new GoogleGenerativeAI(effectiveApiKey);
-    const model = genAI.getGenerativeModel({ model: GEMINI_MODEL });
+    const model = getTextModel({ geminiKey: effectiveApiKey, claude, effort: 'medium' });
 
     const pagesBlock = pages.map((text, i) => `--- Página ${i + 1} ---\n${text}`).join('\n\n');
 
     const fullPrompt = `
     O usuário está IMPORTANDO uma apresentação existente pra este sistema. Abaixo está o texto extraído de cada página/slide do arquivo original (PDF), na ordem original.${pdfBuffer ? ' O ARQUIVO PDF ORIGINAL também está anexado a esta mensagem — OLHE as páginas de verdade, não só o texto abaixo: preste atenção em fotos, diagramas, gráficos, ícones e ilustrações embutidos em cada página.' : ''}
+
+    ${PEDAGOGY_RULES}
 
     REPRODUZA a mesma sequência e conteúdo — NÃO invente slides novos, NÃO pule nenhuma página, mantenha a mesma ordem e a essência de cada uma. A reprodução é do CONTEÚDO/SIGNIFICADO de cada página, NÃO do layout estático do PDF original — o "interactiveElement" de cada slide deve propor uma representação visual moderna e rica, escolhida conforme o que o conteúdo da página realmente é (ex.: diagrama/fluxo anotado para um mecanismo, simulador de sliders para algo quantitativo, hero de dado para uma estatística central, timeline para uma sequência de fases, comparação em duelo para um confronto de opções, citação em destaque tipográfico para uma mensagem-chave, flashcards para pares pergunta/resposta) — NUNCA "colocar o texto da página original dentro de um card genérico".
     ${pdfBuffer ? `
@@ -245,18 +227,30 @@ export async function generateOutlineFromImport({ pages, pdfBuffer, apiKey }) {
     ${pagesBlock}
     """
 
+    AUDITORIA: confira os números do original. Registre em "facts" cada número/meta/dose/limiar que aparece nas páginas (com a fonte que o próprio material cita; se o material não cita, status "sem-fonte"). Se você reconhecer um valor que diverge de diretriz/bula conhecida, NÃO o corrija em silêncio: marque status "divergente" e explique em "auditNote". Preserve também as INTERAÇÕES do original (abas, sliders, casos, modais): descreva em "interactiveElement" como cada uma volta no slide novo.
+
     Responda EXCLUSIVAMENTE em formato JSON VÁLIDO, com EXATAMENTE ${pages.length} itens em "slides" (um por página, na mesma ordem do original), no seguinte esquema:
     {
       "title": "Título da Apresentação",
       "description": "Descrição curta do tema",
+      "thesis": "Mensagem central",
+      "caseThread": null,
+      "learningObjectives": ["Verbo de ação + objeto"],
+      "facts": [ { "id": "f1", "label": "...", "value": "...", "source": "...", "status": "confirmado | estimativa-didatica | sem-fonte | divergente" } ],
       "slides": [
         {
           "index": 1,
+          "act": "Assunto a que pertence",
           "title": "Título do Slide 1 (baseado na página 1)",
           "subtitle": "Subtítulo do Slide 1",
-          "type": "intro|chart|dashboard|simulator|comparison|conclusion",
+          "type": "intro|chart|dashboard|simulator|comparison|case|decision|conclusion",
           "keyPoints": ["Ponto 1", "Ponto 2", "Ponto 3"],
-          "interactiveElement": "Descrição do elemento interativo que melhor representa o conteúdo original desta página",
+          "factIds": [],
+          "pattern": "um padrão do catálogo (ex.: previsao-antes-do-clique, slider-que-quebra, comparacao-lado-a-lado, diagrama-clicavel...)",
+          "prediction": "pergunta de palpite antes do clique ou null",
+          "closingLine": "frase de fechamento",
+          "auditNote": null,
+          "interactiveElement": "Descrição CONCRETA (entradas, regra, saídas) do elemento interativo que melhor representa o conteúdo original desta página",
           "hasImage": false,
           "imagePrompt": null
         }
@@ -325,45 +319,115 @@ export async function generateEquivalentImage({ prompt, apiKey, userId }) {
   return `https://storage.googleapis.com/${bucket.name}/${objectPath}`;
 }
 
-export async function generateSlideHtml({ slideOutline, presentationTitle, index, totalSlides, apiKey, images, previousLayoutTag }) {
+// Chama o Gemini para um slide, separa HTML/notas/layout e valida o JS sem
+// navegador (ver lintSlideHtml em lessonDesign.js). Se o <script> nem compila,
+// faz UMA tentativa de reparo devolvendo o erro à IA — slide quebrado é o
+// defeito que mais custa ao professor em sala. Avisos de qualidade (fonte
+// pequena, sem interação, ids repetidos) só são devolvidos, não bloqueiam.
+async function generateAndCheckSlide({ model, prompt, images, expectsInteraction = true, usedIds }) {
+  let result = await generateContentWithRetry(model, buildParts(prompt, images));
+  let parsed = splitSlideResponse(result.response.text());
+  let lint = lintSlideHtml(parsed.html, { expectsInteraction, usedIds });
+
+  if (lint.errors.length) {
+    console.warn('Slide com erro de validação, tentando reparar:', lint.errors.join(' | '));
+    const repairPrompt = `
+    Você gerou o slide HTML abaixo, mas ele tem PROBLEMAS que quebrariam em sala:
+    ${lint.errors.map((e) => '- ' + e).join('\n')}
+
+    Corrija SOMENTE esses problemas, mantendo o mesmo conteúdo, design e interações. Responda no MESMO FORMATO de antes (HTML, linha <!-- layout: ... -->, bloco <!--NOTES ... NOTES-->), sem markdown.
+
+    SLIDE:
+    ${parsed.html}
+
+    NOTAS ATUAIS:
+    <!--NOTES
+    ${parsed.notes || ''}
+    NOTES-->
+    ${SLIDE_OUTPUT_FORMAT}
+    `;
+    try {
+      result = await generateContentWithRetry(model, repairPrompt);
+      const repaired = splitSlideResponse(result.response.text());
+      const relint = lintSlideHtml(repaired.html, { expectsInteraction, usedIds });
+      if (relint.errors.length <= lint.errors.length) {
+        parsed = { ...repaired, notes: repaired.notes || parsed.notes, layoutTag: repaired.layoutTag || parsed.layoutTag };
+        lint = relint;
+      }
+    } catch (repairError) {
+      console.error('Reparo do slide falhou:', repairError.message);
+    }
+  }
+
+  const qualityWarnings = [...lint.errors.map((e) => 'Possível erro: ' + e), ...lint.warnings];
+  return { ...parsed, qualityWarnings, ids: lint.ids };
+}
+
+export async function generateSlideHtml({ claude, slideOutline, presentationTitle, index, totalSlides, apiKey, images, previousLayoutTag, lesson, usedIds }) {
   const effectiveApiKey = apiKey || process.env.GEMINI_API_KEY;
 
-  if (!effectiveApiKey) {
+  if (!effectiveApiKey && !claude?.apiKey) {
     return { html: generateFallbackSlideHtml(slideOutline, presentationTitle, index, totalSlides), warning: 'Nenhuma chave de API do Gemini configurada. Exibindo conteúdo de exemplo — configure sua chave em Configurações para gerar conteúdo real.' };
   }
 
   try {
-    const genAI = new GoogleGenerativeAI(effectiveApiKey);
-    const model = genAI.getGenerativeModel({ model: GEMINI_MODEL });
+    const model = getTextModel({ geminiKey: effectiveApiKey, claude, effort: 'high' });
+
+    const isGuiding = slideOutline.type === 'guiding-question' || slideOutline.pattern === 'pergunta-norteadora';
+    const noInteractionNeeded = isGuiding || slideOutline.type === 'intro' || slideOutline.type === 'conclusion';
+    const lessonBlock = lesson ? `
+    CONTEXTO DA AULA:
+    - Tese: ${lesson.thesis || '(não definida)'}
+    - Caso-fio: ${lesson.caseThread || '(nenhum)'}
+    - Objetivos de aprendizagem: ${JSON.stringify(lesson.learningObjectives || [])}
+    - Assunto (ato) deste slide: ${slideOutline.act || '(não definido)'}
+    ${lesson.audience ? '- Público: ' + lesson.audience : ''}` : '';
+
+    const guidingBlock = isGuiding ? `
+    ESTE É UM SLIDE DE PERGUNTA NORTEADORA: fundo escuro, UMA pergunta grande (64-80px) centralizada e três alternativas em botões grandes para mão levantada. Cada clique soma +1 mão na alternativa (contador visível, barra proporcional) e NÃO revela qual é a correta; botão "zerar" discreto. O slide seguinte responde. Use a pergunta: "${slideOutline.prediction || slideOutline.title}". Alternativas plausíveis, de mecanismo/raciocínio (nunca caricatas).` : '';
 
     const fullPrompt = `
     ${SYSTEM_PROMPT}
+    ${SLIDE_CRAFT_RULES}
+    ${PEDAGOGY_RULES}
+    ${lessonBlock}
+    ${describeFacts(lesson?.facts, slideOutline.factIds)}
 
-    Gere o código HTML + CSS + JS COMPLETO para o Slide ${index} de ${totalSlides} da apresentação "${presentationTitle}".
+    Gere o slide ${index} de ${totalSlides} da aula "${presentationTitle}".
 
     ESPECIFICAÇÃO DO SLIDE:
     - Título: ${slideOutline.title}
-    - Subtítulo: ${slideOutline.subtitle}
+    - Subtítulo: ${slideOutline.subtitle || ''}
     - Tipo: ${slideOutline.type}
-    - Pontos Chave: ${JSON.stringify(slideOutline.keyPoints)}
-    - Elemento Interativo Solicitado: ${slideOutline.interactiveElement}
-    ${previousLayoutTag ? `\n    ATENÇÃO — VARIEDADE: o slide anterior desta mesma apresentação já usou o tratamento visual dominante "${previousLayoutTag}". Este slide é PROIBIDO de repetir esse mesmo tratamento — escolha um diferente da lista da regra 8, coerente com o conteúdo deste slide.` : ''}
-    ${slideOutline.imageUrl ? `\n    IMAGEM: esta página do material original tinha uma foto/diagrama (contexto: "${slideOutline.imagePrompt}") — foi gerada/encontrada uma imagem equivalente pra usar como recurso didático em vez dela. INCLUA-A no slide com <img src="${slideOutline.imageUrl}" alt="..." style="..."/> num lugar de destaque coerente com o tratamento visual escolhido (não a trate como decoração secundária).` : (slideOutline.hasImage && slideOutline.imagePrompt ? `\n    CONTEXTO VISUAL (sem imagem de substituição disponível): a página original tinha uma foto/diagrama mostrando: "${slideOutline.imagePrompt}". Leve isso em conta ao escolher o tratamento visual — por exemplo, recriando a ideia como um diagrama/SVG próprio, em vez de simplesmente ignorar que aquele conteúdo visual existia.` : '')}
+    - Pontos-chave: ${JSON.stringify(slideOutline.keyPoints || [])}
+    - Padrão de interação: ${slideOutline.pattern || '(escolha o que melhor ensina o conteúdo)'}
+    - Interação (mecânica a implementar): ${slideOutline.interactiveElement}
+    - Pergunta de palpite ANTES do clique: ${slideOutline.prediction || '(crie uma, se o slide for interativo)'}
+    - Frase de fechamento: ${slideOutline.closingLine || '(escreva uma conclusão específica deste slide)'}
+    ${slideOutline.auditNote ? '- Nota de auditoria do conteúdo original (leve em conta e sinalize no roteiro de fala): ' + slideOutline.auditNote : ''}
+    ${guidingBlock}
+    ${previousLayoutTag ? `\n    ATENÇÃO — VARIEDADE: o slide anterior já usou o tratamento visual "${previousLayoutTag}". Este slide é PROIBIDO de repetir esse tratamento.` : ''}
+    ${slideOutline.imageUrl ? `\n    IMAGEM: esta página do material original tinha uma foto/diagrama (contexto: "${slideOutline.imagePrompt}") — foi gerada/encontrada uma imagem equivalente. INCLUA-A com <img src="${slideOutline.imageUrl}" alt="..." style="..."/> em destaque e coloque camadas interativas por cima (pontos clicáveis numerados, rótulos, destaque de áreas) em vez de deixá-la como decoração. Camadas sobre a imagem: pointer-events:none, exceto os pontos clicáveis.` : (slideOutline.hasImage && slideOutline.imagePrompt ? `\n    CONTEXTO VISUAL (sem imagem disponível): a página original tinha uma foto/diagrama mostrando: "${slideOutline.imagePrompt}". Recrie a ideia como diagrama/SVG próprio rico e interativo, nunca como esquema genérico.` : '')}
 
-    Instruções Técnicas:
-    - Retorne APENAS o fragmento HTML (com <style> e <script> embutidos se necessário).
-    - O container raiz deve ter classe "slide-root" e estilo de tela inteira (width: 100%; height: 100%; box-sizing: border-box; font-family: 'Plus Jakarta Sans', sans-serif).
-    - Se for um gráfico, inclua a tag <canvas id="chart-${index}"></canvas> e o código JS para inicializar com Chart.js.
-    - Se for um simulador, inclua sliders/botões e o JS para atualizar o DOM dinamicamente.
-    - Na ÚLTIMA linha da resposta, adicione um comentário HTML isolado no formato exato <!-- layout: nome-curto-em-kebab-case --> nomeando em 2 a 4 palavras o tratamento visual dominante escolhido (ex: <!-- layout: hero-stat -->, <!-- layout: diagrama-processo -->, <!-- layout: simulador-slider -->). É uso interno, não aparece pro usuário.
+    Instruções técnicas:
+    - Chart.js e Mermaid já são carregados pelo sistema quando o código os usa; não adicione <script src>.
+    - Se for um gráfico, use <canvas id="s${index}-chart"></canvas> e inicialize com Chart.js; para gráficos simples prefira SVG gerado pelo próprio JS.
+    - Prefixe TODAS as classes e ids deste slide com "s${index}-".
+    ${SLIDE_OUTPUT_FORMAT}
     `;
 
-    const result = await generateContentWithRetry(model, buildParts(fullPrompt, images));
-    const responseText = result.response.text();
-    const cleaned = cleanCodeBlock(responseText);
-    const layoutMatch = cleaned.match(/<!--\s*layout:\s*([a-z0-9-]+)\s*-->/i);
-    const html = layoutMatch ? cleaned.replace(layoutMatch[0], '').trim() : cleaned;
-    return { html, layoutTag: layoutMatch ? layoutMatch[1].toLowerCase() : null };
+    const out = await generateAndCheckSlide({
+      model, prompt: fullPrompt, images,
+      expectsInteraction: !noInteractionNeeded || isGuiding,
+      usedIds: usedIds ? new Set(usedIds) : new Set()
+    });
+    return {
+      html: out.html,
+      layoutTag: out.layoutTag,
+      notes: out.notes,
+      ids: out.ids,
+      qualityWarnings: out.qualityWarnings
+    };
   } catch (error) {
     console.error(`Erro na API Gemini (Slide ${index}), usando gerador fallback:`, error.message);
     return { html: generateFallbackSlideHtml(slideOutline, presentationTitle, index, totalSlides), warning: `Falha ao usar a IA Gemini (${error.message}). Exibindo conteúdo de exemplo.` };
@@ -378,10 +442,10 @@ export async function generateSlideHtml({ slideOutline, presentationTitle, index
 // slideOutline estruturado — o título curto vem embutido na resposta via o
 // mesmo truque do marcador `<!-- layout: ... -->` (aqui `<!-- title: ... -->`),
 // já que não há outline prévio de onde tirar um título.
-export async function generateSingleSlideHtml({ prompt, materials, apiKey, images }) {
+export async function generateSingleSlideHtml({ claude, prompt, materials, apiKey, images }) {
   const effectiveApiKey = apiKey || process.env.GEMINI_API_KEY;
 
-  if (!effectiveApiKey) {
+  if (!effectiveApiKey && !claude?.apiKey) {
     const fallbackOutline = { title: (prompt || 'Novo Slide').slice(0, 60), subtitle: '', type: 'dashboard', keyPoints: ['Configure sua chave de API do Gemini em Configurações para gerar conteúdo real.'] };
     return {
       title: fallbackOutline.title,
@@ -391,30 +455,31 @@ export async function generateSingleSlideHtml({ prompt, materials, apiKey, image
   }
 
   try {
-    const genAI = new GoogleGenerativeAI(effectiveApiKey);
-    const model = genAI.getGenerativeModel({ model: GEMINI_MODEL });
+    const model = getTextModel({ geminiKey: effectiveApiKey, claude, effort: 'high' });
 
     const fullPrompt = `
     ${SYSTEM_PROMPT}
+    ${SLIDE_CRAFT_RULES}
+    ${PEDAGOGY_RULES}
 
-    Gere o código HTML + CSS + JS COMPLETO para UM ÚNICO SLIDE avulso, que será inserido dentro de uma apresentação já existente (não é a apresentação inteira, é só este slide).
+    Gere UM ÚNICO SLIDE avulso, que será inserido dentro de uma aula já existente (não é a apresentação inteira).
 
     O QUE ESTE SLIDE DEVE CONTER:
     "${prompt}"
     ${materialsBlock(materials)}
 
-    Instruções Técnicas:
-    - Retorne APENAS o fragmento HTML (com <style> e <script> embutidos se necessário).
-    - O container raiz deve ter classe "slide-root" e estilo de tela inteira (width: 100%; height: 100%; box-sizing: border-box; font-family: 'Plus Jakarta Sans', sans-serif).
-    - Na ÚLTIMA linha da resposta, adicione um comentário HTML isolado no formato exato <!-- title: Título Curto do Slide --> com um título curto (3 a 8 palavras) pra este slide — é uso interno (aparece só na lista de slides), não no conteúdo visível.
+    Instruções técnicas:
+    - Chart.js e Mermaid já são carregados pelo sistema; não adicione <script src>.
+    - Prefixe TODAS as classes e ids com "sx-" (slide avulso) para não colidir com os outros slides.
+    ${SLIDE_OUTPUT_FORMAT}
+    - Além disso, inclua uma linha isolada <!-- title: Título Curto do Slide --> (3 a 8 palavras; uso interno, aparece só na lista de slides).
     `;
 
-    const result = await generateContentWithRetry(model, buildParts(fullPrompt, images));
-    const cleaned = cleanCodeBlock(result.response.text());
-    const titleMatch = cleaned.match(/<!--\s*title:\s*(.+?)\s*-->/i);
-    const html = titleMatch ? cleaned.replace(titleMatch[0], '').trim() : cleaned;
-    const title = titleMatch ? titleMatch[1].trim() : (prompt || 'Novo Slide').slice(0, 60);
-    return { title, html };
+    const out = await generateAndCheckSlide({ model, prompt: fullPrompt, images, expectsInteraction: true, usedIds: new Set() });
+    const title = out.title || (prompt || 'Novo Slide').slice(0, 60);
+    const html = out.html;
+    const notes = out.notes;
+    return { title, html, notes, qualityWarnings: out.qualityWarnings };
   } catch (error) {
     console.error('Erro na API Gemini (Slide Único):', error.message);
     const fallbackOutline = { title: (prompt || 'Novo Slide').slice(0, 60), subtitle: '', type: 'dashboard', keyPoints: ['Não foi possível gerar o conteúdo com IA desta vez.'] };
@@ -480,7 +545,7 @@ export async function generateLayoutVariation({ elementHtml, apiKey, variationIn
   }
 }
 
-export async function editSlideWithAi({ currentHtml, instruction, apiKey, materials, images, elementHtml }) {
+export async function editSlideWithAi({ claude, currentHtml, instruction, apiKey, materials, images, elementHtml }) {
   const effectiveApiKey = apiKey || process.env.GEMINI_API_KEY;
   // `elementHtml` presente: o usuário selecionou um elemento específico do
   // slide no editor — restringe a edição a esse fragmento (ver prompt abaixo),
@@ -488,14 +553,13 @@ export async function editSlideWithAi({ currentHtml, instruction, apiKey, materi
   // derrubar outros elementos ao pedir uma mudança pontual.
   const isElementScoped = !!elementHtml;
 
-  if (!effectiveApiKey) {
+  if (!effectiveApiKey && !claude?.apiKey) {
     const warning = 'Nenhuma chave de API do Gemini configurada. Configure sua chave em Configurações para que a IA edite o slide de verdade.';
     return { html: isElementScoped ? elementHtml : generateEditedFallbackHtml(currentHtml, instruction), warning };
   }
 
   try {
-    const genAI = new GoogleGenerativeAI(effectiveApiKey);
-    const model = genAI.getGenerativeModel({ model: GEMINI_MODEL });
+    const model = getTextModel({ geminiKey: effectiveApiKey, claude, effort: 'medium' });
 
     const prompt = isElementScoped ? `
     ${SYSTEM_PROMPT}

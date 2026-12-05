@@ -25,6 +25,7 @@ import PromptGeneratorModal from './PromptGeneratorModal';
 import QuizQuestionsModal from './QuizQuestionsModal';
 import { io } from 'socket.io-client';
 import { apiFetch, API_URL } from '../lib/api';
+import { getLlmChoice } from '../lib/llmChoice';
 import { auth } from '../lib/firebase';
 import {
   appendIntoRoot, getElementAt, removeElementAt, replaceElementAt, replaceElementInnerAt,
@@ -1213,8 +1214,8 @@ export default function PresentationEditor({ presentation, setPresentation, onOp
     setAiSingleSlideOpen(true);
   };
 
-  const handleInsertAISlide = (title, html) => {
-    const newSlide = { id: `slide-${Date.now()}`, title, html };
+  const handleInsertAISlide = (title, html, notes) => {
+    const newSlide = { id: `slide-${Date.now()}`, title, html, ...(notes ? { notes } : {}) };
     const newSlides = [...presentation.slides];
     newSlides.splice(templateInsertIndex, 0, newSlide);
     commit({ ...presentation, slides: newSlides });
@@ -2262,6 +2263,7 @@ export default function PresentationEditor({ presentation, setPresentation, onOp
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          llm: getLlmChoice(),
           currentHtml: currentSlide.html,
           instruction: userText,
           materials: materials || undefined,

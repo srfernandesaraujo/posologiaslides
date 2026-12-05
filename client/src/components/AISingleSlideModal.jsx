@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Sparkles, X, Loader2, Paperclip, RefreshCw, Plus } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { getLlmChoice } from '../lib/llmChoice';
 import SlideThumbnail from './SlideThumbnail';
 
 // Cria UM slide avulso via IA (prompt + arquivo de referência opcional) pra
@@ -71,6 +72,7 @@ export default function AISingleSlideModal({ isOpen, onClose, onInsert }) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          llm: getLlmChoice(),
           prompt,
           materials: attachment?.kind === 'text' ? attachment.content : undefined,
           images: attachment?.kind === 'image' ? [{ mimeType: attachment.mimeType, data: attachment.data }] : undefined
@@ -78,8 +80,9 @@ export default function AISingleSlideModal({ isOpen, onClose, onInsert }) {
       });
       const data = await res.json();
       if (!data.success) throw new Error(data.error || 'Falha ao gerar o slide.');
-      setResult({ title: data.title, html: data.html });
-      if (data.warning) setWarning(data.warning);
+      setResult({ title: data.title, html: data.html, notes: data.notes || null });
+      const quality = Array.isArray(data.qualityWarnings) && data.qualityWarnings.length ? 'Revisão automática: ' + data.qualityWarnings.join(' ') : null;
+      if (data.warning || quality) setWarning([data.warning, quality].filter(Boolean).join(' '));
     } catch (err) {
       setError(err.message || 'Falha ao gerar o slide.');
     } finally {
@@ -89,7 +92,7 @@ export default function AISingleSlideModal({ isOpen, onClose, onInsert }) {
 
   const handleInsert = () => {
     if (!result) return;
-    onInsert(result.title, result.html);
+    onInsert(result.title, result.html, result.notes);
     reset();
   };
 

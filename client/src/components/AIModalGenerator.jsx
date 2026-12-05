@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Sparkles, Upload, Link, FileText, X, Loader2, Image as ImageIcon, FileUp, ClipboardPaste } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { LLM_OPTIONS, getLlmChoice, setLlmChoice } from '../lib/llmChoice';
 
 export default function AIModalGenerator({ isOpen, onClose, onGenerate }) {
   // 'generate' = criar do zero (fluxo original); 'import' = reproduzir um PDF
@@ -22,6 +23,17 @@ export default function AIModalGenerator({ isOpen, onClose, onGenerate }) {
   const [uploadedImages, setUploadedImages] = useState([]);
   const [importFile, setImportFile] = useState(null);
   const [apiKey, setApiKey] = useState('');
+  // Contexto pedagógico da aula (método de revisão de aulas): público, duração,
+  // caso-fio e os dois tipos de slide que a skill trata como regra do professor.
+  const [llm, setLlm] = useState(getLlmChoice);
+  const [audience, setAudience] = useState('');
+  const [durationMinutes, setDurationMinutes] = useState('');
+  const [caseThread, setCaseThread] = useState('');
+  const [wantGuidingQuestions, setWantGuidingQuestions] = useState(true);
+  const [wantPolls, setWantPolls] = useState(true);
+  // Roteiro gerado aguardando aprovação do professor antes de construir os
+  // slides (fase "plano" do método): { outline, images, slidesImages, source }.
+  const [plan, setPlan] = useState(null);
   const [loading, setLoading] = useState(false);
   const [loadingStatus, setLoadingStatus] = useState('');
   // Prompt + material específicos de cada slide individual (modo "gerar do
@@ -146,6 +158,15 @@ export default function AIModalGenerator({ isOpen, onClose, onGenerate }) {
     const generatedSlides = [];
     let firstWarning = null;
     let previousLayoutTag = null;
+    const usedIds = [];
+    const qualityNotes = [];
+    const lesson = {
+      thesis: outline.thesis || null,
+      caseThread: outline.caseThread || caseThread || null,
+      learningObjectives: Array.isArray(outline.learningObjectives) ? outline.learningObjectives : [],
+      facts: Array.isArray(outline.facts) ? outline.facts : [],
+      audience: audience || null
+    };
 
     for (let i = 0; i < total; i++) {
       const slideOutline = outline.slides[i];
@@ -164,7 +185,10 @@ export default function AIModalGenerator({ isOpen, onClose, onGenerate }) {
           totalSlides: total,
           apiKey,
           images: effectiveImages,
-          previousLayoutTag
+          previousLayoutTag,
+          lesson,
+          usedIds,
+          llm
         })
       });
 
@@ -174,10 +198,20 @@ export default function AIModalGenerator({ isOpen, onClose, onGenerate }) {
       }
 
       if (data.layoutTag) previousLayoutTag = data.layoutTag;
+      if (Array.isArray(data.ids)) usedIds.push(...data.ids);
       if (data.warning && !firstWarning) firstWarning = data.warning;
+      if (Array.isArray(data.qualityWarnings) && data.qualityWarnings.length) {
+        qualityNotes.push(`Slide ${i + 1} (${slideOutline.title || 'sem título'}): ${data.qualityWarnings.join(' ')}`);
+      }
 
       generatedSlides.push(data.slide);
     }
+
+    // Avisos da validação estática (JS com erro, fonte pequena, sem interação...)
+    // — só informativos: o professor decide se ajusta no editor.
+    const qualityReport = qualityNotes.length
+      ? `Revisão automática dos slides — vale conferir:\n\n${qualityNotes.slice(0, 8).join('\n')}${qualityNotes.length > 8 ? `\n... e mais ${qualityNotes.length - 8} slide(s).` : ''}`
+      : null;
 
     return {
       presentation: {
@@ -185,10 +219,47 @@ export default function AIModalGenerator({ isOpen, onClose, onGenerate }) {
         description: outline.description,
         slides: generatedSlides
       },
-      warning: firstWarning
+      warning: firstWarning,
+      qualityReport
     };
   };
 
+
+  const updatePlanSlide = (idx, patch) => {
+    setPlan((prev) => prev && ({ ...prev, outline: { ...prev.outline, slides: prev.outline.slides.map((s, i) => (i === idx ? { ...s, ...patch } : s)) } }));
+  };
+
+  const removePlanSlide = (idx) => {
+    setPlan((prev) => {
+      if (!prev || prev.outline.slides.length <= 1) return prev;
+      const slides = prev.outline.slides.filter((_, i) => i !== idx);
+      const slidesImages = prev.slidesImages ? prev.slidesImages.filter((_, i) => i !== idx) : prev.slidesImages;
+      return { ...prev, outline: { ...prev.outline, slides }, slidesImages };
+    });
+  };
+
+  const handleBuildFromPlan = async () => {
+    if (!plan) return;
+    setLoading(true);
+    try {
+      const slidesData = await generateSlidesFromOutline(plan.outline, plan.images, plan.slidesImages);
+      const combinedWarning = plan.warning || slidesData.warning;
+      if (combinedWarning) {
+        // alert (não o estado local) porque a modal pode desmontar logo em
+        // seguida ao trocar de tela para o editor — precisa ficar visível.
+        alert('⚠️ ' + combinedWarning);
+      }
+      if (slidesData.qualityReport) alert('🔎 ' + slidesData.qualityReport);
+      onGenerate(slidesData.presentation);
+      setPlan(null);
+      onClose();
+    } catch (err) {
+      alert('Erro na geração: ' + err.message);
+    } finally {
+      setLoading(false);
+      setLoadingStatus('');
+    }
+  };
 
   const handleSubmitGenerate = async () => {
     if (!prompt.trim()) {
@@ -206,25 +277,26 @@ export default function AIModalGenerator({ isOpen, onClose, onGenerate }) {
       const outlineRes = await apiFetch('/api/ai/generate-outline', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt, materials: uploadedMaterial, numSlides, apiKey, images, slidesConfig: slidesConfigPayload })
+        body: JSON.stringify({
+          prompt, materials: uploadedMaterial, numSlides, apiKey, images, slidesConfig: slidesConfigPayload, llm,
+          audience: audience.trim() || undefined,
+          durationMinutes: Number(durationMinutes) || undefined,
+          caseThread: caseThread.trim() || undefined,
+          wantGuidingQuestions, wantPolls
+        })
       });
       const outlineData = await outlineRes.json();
       if (!outlineData.success) {
         throw new Error(outlineData.error || 'Erro ao gerar estrutura.');
       }
 
+      // Etapa de aprovação: o professor revê (e pode ajustar) o roteiro antes
+      // de gastar uma chamada de IA por slide.
       const slidesImagesPayload = slidesConfig.map((s) => ({ images: s.images.map(({ mimeType, data }) => ({ mimeType, data })) }));
-      const slidesData = await generateSlidesFromOutline(outlineData.outline, images, slidesImagesPayload);
-
-      const combinedWarning = outlineData.warning || slidesData.warning;
-      if (combinedWarning) {
-        // alert (não o estado local) porque a modal pode desmontar logo em
-        // seguida ao trocar de tela para o editor — precisa ficar visível.
-        alert('⚠️ ' + combinedWarning);
-      }
-
-      onGenerate(slidesData.presentation);
-      onClose();
+      setPlan({ outline: outlineData.outline, images, slidesImages: slidesImagesPayload, warning: outlineData.warning || null });
+      setLoadingStatus('');
+      setLoading(false);
+      return;
     } catch (err) {
       alert('Erro na geração: ' + err.message);
     } finally {
@@ -259,21 +331,17 @@ export default function AIModalGenerator({ isOpen, onClose, onGenerate }) {
       outlineFormData.append('file', importFile);
       outlineFormData.append('pages', JSON.stringify(uploadData.pages));
       if (apiKey) outlineFormData.append('apiKey', apiKey);
+      outlineFormData.append('llm', llm);
       const outlineRes = await apiFetch('/api/ai/import-outline', { method: 'POST', body: outlineFormData });
       const outlineData = await outlineRes.json();
       if (!outlineData.success) {
         throw new Error(outlineData.error || 'Erro ao gerar estrutura a partir do PDF.');
       }
 
-      const slidesData = await generateSlidesFromOutline(outlineData.outline, []);
-
-      const combinedWarning = outlineData.warning || slidesData.warning;
-      if (combinedWarning) {
-        alert('⚠️ ' + combinedWarning);
-      }
-
-      onGenerate(slidesData.presentation);
-      onClose();
+      setPlan({ outline: outlineData.outline, images: [], slidesImages: undefined, warning: outlineData.warning || null });
+      setLoadingStatus('');
+      setLoading(false);
+      return;
     } catch (err) {
       alert('Erro na importação: ' + err.message);
     } finally {
@@ -312,7 +380,8 @@ export default function AIModalGenerator({ isOpen, onClose, onGenerate }) {
       slides: parsed.slides.map((s, i) => ({
         id: s.id || `slide-${Date.now()}-${i}`,
         title: s.title || `Slide ${i + 1}`,
-        html: s.html
+        html: s.html,
+        ...(typeof s.notes === 'string' && s.notes.trim() ? { notes: s.notes } : {})
       }))
     };
 
@@ -347,7 +416,7 @@ export default function AIModalGenerator({ isOpen, onClose, onGenerate }) {
 
         {/* Alterna entre gerar do zero (fluxo original) e importar um PDF de
             uma apresentação já pronta (ver handleSubmitImport). */}
-        <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.25rem' }}>
+        <div style={{ display: plan ? 'none' : 'flex', gap: '0.5rem', marginBottom: '1.25rem' }}>
           <button
             type="button"
             onClick={() => setMode('generate')}
@@ -383,7 +452,77 @@ export default function AIModalGenerator({ isOpen, onClose, onGenerate }) {
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+        {plan && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+            <div>
+              <h3 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 800 }}>{plan.outline.title}</h3>
+              {plan.outline.thesis && <p style={{ margin: '0.35rem 0 0', fontSize: '0.85rem', color: '#9ca3af' }}><b>Tese:</b> {plan.outline.thesis}</p>}
+              {plan.outline.caseThread && <p style={{ margin: '0.35rem 0 0', fontSize: '0.85rem', color: '#9ca3af' }}><b>Caso-fio:</b> {plan.outline.caseThread}</p>}
+              {Array.isArray(plan.outline.learningObjectives) && plan.outline.learningObjectives.length > 0 && (
+                <ul style={{ margin: '0.5rem 0 0', paddingLeft: '1.2rem', fontSize: '0.8rem', color: '#9ca3af' }}>
+                  {plan.outline.learningObjectives.map((o, i) => <li key={i}>{o}</li>)}
+                </ul>
+              )}
+            </div>
+
+            {Array.isArray(plan.outline.facts) && plan.outline.facts.length > 0 && (
+              <details style={{ fontSize: '0.8rem', color: '#d1d5db' }}>
+                <summary style={{ cursor: 'pointer', fontWeight: 700 }}>Números da aula e suas fontes ({plan.outline.facts.length}) — confira antes de construir</summary>
+                <ul style={{ margin: '0.5rem 0 0', paddingLeft: '1.2rem' }}>
+                  {plan.outline.facts.map((fact) => (
+                    <li key={fact.id} style={{ color: fact.status === 'confirmado' ? '#d1d5db' : '#fbbf24' }}>
+                      {fact.label}: <b>{fact.value}</b> — {fact.source} <em>({fact.status})</em>
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
+
+            <div style={{ maxHeight: '45vh', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+              {plan.outline.slides.map((sl, i) => (
+                <div key={i} style={{ background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.08)', borderRadius: '0.6rem', padding: '0.6rem 0.75rem' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                    <span style={{ fontWeight: 800, color: '#38bdf8', minWidth: '1.6rem' }}>{i + 1}</span>
+                    <input
+                      className="chat-input"
+                      style={{ flex: 1, padding: '0.3rem 0.5rem' }}
+                      value={sl.title || ''}
+                      onChange={(e) => updatePlanSlide(i, { title: e.target.value })}
+                    />
+                    <button type="button" className="btn-icon" title="Remover slide do roteiro" onClick={() => removePlanSlide(i)}><X size={16} /></button>
+                  </div>
+                  <div style={{ fontSize: '0.74rem', color: '#9ca3af', marginTop: '0.35rem', lineHeight: 1.4 }}>
+                    {sl.act && <span style={{ color: '#a78bfa' }}>{sl.act} · </span>}
+                    {sl.pattern && <span style={{ color: '#22d3ee' }}>{sl.pattern}</span>}
+                    {sl.minutes ? <span> · {sl.minutes} min</span> : null}
+                    {sl.essential === false ? <span> · aprofundamento</span> : null}
+                    <div>{sl.interactiveElement}</div>
+                    {sl.prediction && <div style={{ color: '#d1d5db' }}>Palpite antes do clique: {sl.prediction}</div>}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {loadingStatus && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: 'var(--accent-primary)', fontSize: '0.85rem' }}>
+                <Loader2 className="animate-spin" size={18} />
+                <span>{loadingStatus}</span>
+              </div>
+            )}
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem' }}>
+              <button type="button" className="btn-secondary" disabled={loading} onClick={() => setPlan(null)} style={{ padding: '0.6rem 1.2rem' }}>
+                Voltar e ajustar
+              </button>
+              <button type="button" className="btn-primary" disabled={loading} onClick={handleBuildFromPlan}>
+                {loading ? <Loader2 size={18} className="animate-spin" /> : <Sparkles size={18} />}
+                Aprovar e construir {plan.outline.slides.length} slides
+              </button>
+            </div>
+          </div>
+        )}
+
+        <form onSubmit={handleSubmit} style={{ display: plan ? 'none' : 'flex', flexDirection: 'column', gap: '1.25rem' }}>
           {mode !== 'paste' && (
             <div>
               <label style={{ display: 'block', fontSize: '0.9rem', fontWeight: 700, marginBottom: '0.5rem', color: '#e5e7eb' }}>
@@ -462,7 +601,10 @@ export default function AIModalGenerator({ isOpen, onClose, onGenerate }) {
                   <option value={3}>3 Slides (Apresentação Curta)</option>
                   <option value={5}>5 Slides (Padrão Executivo)</option>
                   <option value={7}>7 Slides (Detalhado)</option>
+                  <option value={10}>10 Slides</option>
                   <option value={15}>15 Slides (Aula Completa)</option>
+                  <option value={20}>20 Slides</option>
+                  <option value={30}>30 Slides (Aula Longa)</option>
                 </select>
               </div>
 
@@ -478,6 +620,55 @@ export default function AIModalGenerator({ isOpen, onClose, onGenerate }) {
                   value={apiKey}
                   onChange={(e) => setApiKey(e.target.value)}
                 />
+              </div>
+            </div>
+          )}
+
+          {mode !== 'paste' && (
+            <div>
+              <label style={{ display: 'block', fontSize: '0.85rem', fontWeight: 700, marginBottom: '0.4rem', color: '#9ca3af' }}>
+                Motor de IA
+              </label>
+              <select
+                className="chat-input"
+                style={{ width: '100%' }}
+                value={llm}
+                onChange={(e) => { setLlm(e.target.value); setLlmChoice(e.target.value); }}
+              >
+                {LLM_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+              </select>
+              <p style={{ fontSize: '0.72rem', color: '#6b7280', margin: '0.35rem 0 0' }}>
+                Claude usa a chave Anthropic salva em Configurações (cobrança por uso, separada do Gemini). Sem a chave, o sistema usa o Gemini.
+              </p>
+            </div>
+          )}
+
+          {mode === 'generate' && (
+            <div style={{ background: 'rgba(255,255,255,0.03)', padding: '1rem', borderRadius: '0.75rem', border: '1px solid rgba(255,255,255,0.08)' }}>
+              <span style={{ fontSize: '0.85rem', fontWeight: 700, color: '#38bdf8', display: 'block', marginBottom: '0.75rem' }}>
+                Método de aula (opcional, melhora muito o resultado)
+              </span>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '0.75rem' }}>
+                <input className="chat-input" placeholder="Público (ex.: 5º período de Farmácia)" value={audience} onChange={(e) => setAudience(e.target.value)} />
+                <input className="chat-input" type="number" min="10" max="240" placeholder="Duração da aula (min)" value={durationMinutes} onChange={(e) => setDurationMinutes(e.target.value)} />
+              </div>
+              <textarea
+                className="chat-input"
+                rows={2}
+                style={{ width: '100%', resize: 'vertical', marginTop: '0.75rem' }}
+                placeholder="Caso-fio: paciente/problema que atravessa a aula (deixe vazio para a IA propor, se o tema comportar)"
+                value={caseThread}
+                onChange={(e) => setCaseThread(e.target.value)}
+              />
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '1.25rem', marginTop: '0.75rem', fontSize: '0.82rem', color: '#d1d5db' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', cursor: 'pointer' }}>
+                  <input type="checkbox" checked={wantGuidingQuestions} onChange={(e) => setWantGuidingQuestions(e.target.checked)} />
+                  Pergunta norteadora antes de cada assunto
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', cursor: 'pointer' }}>
+                  <input type="checkbox" checked={wantPolls} onChange={(e) => setWantPolls(e.target.checked)} />
+                  Votação em sala (mão levantada)
+                </label>
               </div>
             </div>
           )}

@@ -2,6 +2,7 @@ import express from 'express';
 import multer from 'multer';
 import { generatePresentationOutline, generateOutlineFromSlidePrompts, generateOutlineFromImport, generateEquivalentImage, generateSlideHtml, generateSingleSlideHtml, editSlideWithAi, generateLayoutVariation, generateInfographicFragment, generateClosingQuote, generateSlideQuestions, searchWebForPresenter, generateCanvasPrompt } from '../services/aiService.js';
 import { getUserSettings } from '../services/store.js';
+import { CLAUDE_MODELS, DEFAULT_CLAUDE_MODEL } from '../services/llmProvider.js';
 
 const router = express.Router();
 // PDF original reenviado pra /import-outline (ver rota 1b abaixo) — o Gemini
@@ -21,21 +22,48 @@ export async function resolveApiKey(userId, requestApiKey) {
   return geminiApiKey || undefined;
 }
 
+// Escolhe o motor de IA para geração/edição de slides. `llm` vem do cliente:
+//  - 'auto' (ou ausente): Claude se o usuário salvou a chave Anthropic, senão Gemini;
+//  - 'gemini': força Gemini;
+//  - ID de modelo Claude da lista fechada (CLAUDE_MODELS): força esse modelo.
+// Sem chave Anthropic salva, qualquer escolha de Claude cai para o Gemini.
+export async function resolveClaude(userId, llm) {
+  if (llm === 'gemini') return undefined;
+  const { anthropicApiKey } = await getUserSettings(userId);
+  if (!anthropicApiKey) return undefined;
+  const model = CLAUDE_MODELS[llm] ? llm : DEFAULT_CLAUDE_MODEL;
+  return { apiKey: anthropicApiKey, model };
+}
+
+// Contexto da aula (tese, caso-fio, objetivos, fatos numéricos) que acompanha
+// cada slide gerado — vem do outline aprovado pelo professor. Os fatos são a
+// "fonte única de números" do método de revisão de aulas.
+function lessonFromOutline(outline, audience) {
+  return {
+    thesis: outline.thesis || null,
+    caseThread: outline.caseThread || null,
+    learningObjectives: Array.isArray(outline.learningObjectives) ? outline.learningObjectives : [],
+    facts: Array.isArray(outline.facts) ? outline.facts : [],
+    audience: audience || null
+  };
+}
+
 // Rota 1: Gerar Outline da Apresentação
 router.post('/generate-outline', async (req, res) => {
   try {
-    const { prompt, materials, numSlides, apiKey, images, slidesConfig } = req.body;
+    const { prompt, materials, numSlides, apiKey, images, slidesConfig, audience, durationMinutes, caseThread, wantGuidingQuestions, wantPolls } = req.body;
     if (!prompt) {
       return res.status(400).json({ error: 'O prompt principal é obrigatório.' });
     }
 
     const effectiveApiKey = await resolveApiKey(req.user.id, apiKey);
+    const claude = await resolveClaude(req.user.id, req.body.llm);
     // Se o usuário preencheu instrução/material pra pelo menos um slide
     // individual, ancora o outline nessas instruções em vez do tema genérico.
     const hasPerSlideConfig = Array.isArray(slidesConfig) && slidesConfig.some((s) => (s?.prompt || '').trim() || (s?.materialText || '').trim());
     const { outline, warning } = hasPerSlideConfig
-      ? await generateOutlineFromSlidePrompts({ theme: prompt, materials, numSlides, slidesConfig, apiKey: effectiveApiKey })
-      : await generatePresentationOutline({ prompt, materials, numSlides, apiKey: effectiveApiKey, images });
+      ? await generateOutlineFromSlidePrompts({ theme: prompt, materials, numSlides, slidesConfig, apiKey: effectiveApiKey, claude, audience, durationMinutes, caseThread, wantPolls })
+      : await generatePresentationOutline({ prompt, materials, numSlides, apiKey: effectiveApiKey, claude, images, audience, durationMinutes, caseThread, wantGuidingQuestions, wantPolls });
     res.json({ success: true, outline, warning: warning || null });
   } catch (error) {
     console.error('Erro na rota generate-outline:', error);
@@ -63,7 +91,8 @@ router.post('/import-outline', uploadImportPdf.single('file'), async (req, res) 
     const pdfBuffer = req.file && req.file.size <= MAX_INLINE_PDF_BYTES ? req.file.buffer : null;
 
     const effectiveApiKey = await resolveApiKey(req.user.id, apiKey);
-    const { outline, warning } = await generateOutlineFromImport({ pages, pdfBuffer, apiKey: effectiveApiKey });
+    const claude = await resolveClaude(req.user.id, req.body.llm);
+    const { outline, warning } = await generateOutlineFromImport({ pages, pdfBuffer, apiKey: effectiveApiKey, claude });
     res.json({ success: true, outline, warning: warning || null });
   } catch (error) {
     console.error('Erro na rota import-outline:', error);
@@ -80,12 +109,15 @@ router.post('/generate-slides', async (req, res) => {
     }
 
     const effectiveApiKey = await resolveApiKey(req.user.id, apiKey);
+    const claude = await resolveClaude(req.user.id, req.body.llm);
     const generatedSlides = [];
     let firstWarning = null;
     // Rastreia o tratamento visual dominante do slide anterior (ver
     // generateSlideHtml/layoutTag) só pra pedir variedade ao próximo — nenhum
     // outro dado do slide anterior é reaproveitado, mantém o custo baixo.
     let previousLayoutTag = null;
+    const usedIds = [];
+    const lesson = lessonFromOutline(outline, req.body.audience);
     for (let i = 0; i < outline.slides.length; i++) {
       const slideInfo = outline.slides[i];
       // Imagem anexada especificamente a este slide (ver AIModalGenerator,
@@ -108,23 +140,28 @@ router.post('/generate-slides', async (req, res) => {
         }
       }
 
-      const { html, warning, layoutTag } = await generateSlideHtml({
+      const { html, warning, layoutTag, notes, ids, qualityWarnings } = await generateSlideHtml({
         slideOutline: slideInfo,
         presentationTitle: outline.title,
         index: i + 1,
         totalSlides: outline.slides.length,
-        apiKey: effectiveApiKey,
+        apiKey: effectiveApiKey, claude,
         images: effectiveImages,
-        previousLayoutTag
+        previousLayoutTag,
+        lesson,
+        usedIds
       });
       if (layoutTag) previousLayoutTag = layoutTag;
+      if (ids) usedIds.push(...ids);
       if (warning && !firstWarning) firstWarning = warning;
 
       generatedSlides.push({
         id: `slide-${i + 1}-${Date.now()}`,
         index: i + 1,
         title: slideInfo.title,
-        html
+        html,
+        ...(notes ? { notes } : {}),
+        ...(qualityWarnings && qualityWarnings.length ? { qualityWarnings } : {})
       });
     }
 
@@ -146,12 +183,13 @@ router.post('/generate-slides', async (req, res) => {
 // Rota 2b: Gerar UM slide individual durante o fluxo em lote acionado pelo cliente
 router.post('/generate-slide-step', async (req, res) => {
   try {
-    const { presentationTitle, slideOutline, index, totalSlides, apiKey, images, previousLayoutTag } = req.body;
+    const { presentationTitle, slideOutline, index, totalSlides, apiKey, images, previousLayoutTag, lesson, usedIds } = req.body;
     if (!slideOutline) {
       return res.status(400).json({ error: 'O outline do slide é obrigatório.' });
     }
 
     const effectiveApiKey = await resolveApiKey(req.user.id, apiKey);
+    const claude = await resolveClaude(req.user.id, req.body.llm);
     const slideInfo = { ...slideOutline };
 
     if (slideInfo.hasImage && slideInfo.imagePrompt) {
@@ -162,27 +200,32 @@ router.post('/generate-slide-step', async (req, res) => {
       }
     }
 
-    const { html, warning, layoutTag } = await generateSlideHtml({
+    const { html, warning, layoutTag, notes, ids, qualityWarnings } = await generateSlideHtml({
       slideOutline: slideInfo,
       presentationTitle: presentationTitle || 'Apresentação',
       index: Number(index) || 1,
       totalSlides: Number(totalSlides) || 1,
-      apiKey: effectiveApiKey,
+      apiKey: effectiveApiKey, claude,
       images,
-      previousLayoutTag
+      previousLayoutTag,
+      lesson,
+      usedIds: Array.isArray(usedIds) ? usedIds : []
     });
 
     const slide = {
       id: `slide-${index}-${Date.now()}`,
       index: Number(index),
       title: slideInfo.title,
-      html
+      html,
+      ...(notes ? { notes } : {})
     };
 
     res.json({
       success: true,
       slide,
       layoutTag: layoutTag || null,
+      ids: ids || [],
+      qualityWarnings: qualityWarnings || [],
       warning: warning || null
     });
   } catch (error) {
@@ -201,10 +244,11 @@ router.post('/edit-slide', async (req, res) => {
     }
 
     const effectiveApiKey = await resolveApiKey(req.user.id, apiKey);
+    const claude = await resolveClaude(req.user.id, req.body.llm);
     // `elementHtml` presente: usuário selecionou um elemento específico do
     // slide — a IA edita e devolve só esse fragmento, sem reescrever (e sem
     // risco de derrubar) o resto do slide.
-    const { html: newHtml, warning } = await editSlideWithAi({ currentHtml, instruction, apiKey: effectiveApiKey, materials, images, elementHtml });
+    const { html: newHtml, warning } = await editSlideWithAi({ currentHtml, instruction, apiKey: effectiveApiKey, claude, materials, images, elementHtml });
     res.json({ success: true, newHtml, warning: warning || null });
   } catch (error) {
     console.error('Erro na rota edit-slide:', error);
@@ -223,8 +267,9 @@ router.post('/generate-single-slide', async (req, res) => {
     }
 
     const effectiveApiKey = await resolveApiKey(req.user.id, apiKey);
-    const { title, html, warning } = await generateSingleSlideHtml({ prompt, materials, apiKey: effectiveApiKey, images });
-    res.json({ success: true, title, html, warning: warning || null });
+    const claude = await resolveClaude(req.user.id, req.body.llm);
+    const { title, html, notes, qualityWarnings, warning } = await generateSingleSlideHtml({ prompt, materials, apiKey: effectiveApiKey, claude, images });
+    res.json({ success: true, title, html, notes: notes || null, qualityWarnings: qualityWarnings || [], warning: warning || null });
   } catch (error) {
     console.error('Erro na rota generate-single-slide:', error);
     res.status(500).json({ error: 'Falha ao gerar o slide com IA.' });
@@ -336,4 +381,5 @@ router.post('/generate-canvas-prompt', async (req, res) => {
   }
 });
 
+export { lessonFromOutline };
 export default router;
