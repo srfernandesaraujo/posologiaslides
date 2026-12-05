@@ -261,7 +261,12 @@ function importPollOverlay(html, uniqueId) {
 
   // Esconde a sobreposição em definitivo (vence o "display:flex" do slide e o
   // script que a reabre no 'show'); o resto do slide fica à mostra.
-  const hide = '<style data-imported-vote="true">.pqo{display:none !important}</style>';
+  // Sem a sobreposição ninguém clica em "Começar", e é esse clique que dispara o
+  // evento `pqgo` que faz o conteúdo do slide entrar (animações em etapas). Por
+  // isso o evento é disparado sozinho a cada abertura do slide, depois dos
+  // handlers do próprio slide (setTimeout 0), que limpam o estado no 'show'.
+  const autoGo = '<script data-imported-vote="true">(function(){var cs=document.currentScript,s=(cs&&cs.parentElement&&cs.parentElement.closest("section"))||(document.querySelector(".pqo")||{closest:function(){return null}}).closest("section");if(!s)return;function go(){setTimeout(function(){s.dispatchEvent(new Event("pqgo"))},0)}s.addEventListener("show",go);if(s.classList.contains("active"))go()})();<\/script>';
+  const hide = '<style data-imported-vote="true">.pqo{display:none !important}</style>' + autoGo;
   return {
     quizQuestions,
     html: html.slice(0, end) + hide + html.slice(end),
