@@ -367,6 +367,95 @@ export default function PresentationEditor({ presentation, setPresentation, onOp
   const [turmas, setTurmas] = useState([]);
   const [selectedTurmaId, setSelectedTurmaId] = useState('');
 
+  // Vínculo com uma Palestra do outro sistema (vision-to-voice-engine, ver
+  // server/services/talkBridge.js): as perguntas interativas daqui viram
+  // enquetes de lá, e cada resposta do aluno é espelhada pra análise. Mão
+  // única — a apresentação continua mostrando tudo ao vivo como sempre.
+  const [talkLink, setTalkLink] = useState(null); // { slug, title, pollCount } | null
+  const [talkBridgeConfigured, setTalkBridgeConfigured] = useState(true);
+  const [talkBusy, setTalkBusy] = useState(false);
+  const [talkMsg, setTalkMsg] = useState('');
+
+  // Lista de perguntas "espelháveis" dos slides atuais. `key` é estável (id do
+  // slide + id da pergunta) pra re-sincronizar sem duplicar enquetes;
+  // slideIndex/questionIndex/responseType dizem ao servidor de qual resposta
+  // ao vivo (submit_response) cada enquete é.
+  const buildTalkQuestions = () => {
+    const out = [];
+    (presentation.slides || []).forEach((slide, slideIndex) => {
+      if (slide.type === 'quiz') {
+        getQuizQuestions(slide).forEach((q, questionIndex) => {
+          const letters = getActiveQuizOptionsFromQuestion(q);
+          if (!(q.question || '').trim()) return;
+          out.push({
+            key: `${slide.id}:${q.id || questionIndex}`, slideIndex, questionIndex, responseType: 'quiz', kind: 'choice',
+            question: q.question.trim(), letters, options: letters.map((l) => (q[`option${l}`] || l).trim())
+          });
+        });
+      }
+      if (slide.type === 'wordcloud' && (slide.wordcloudConfig?.question || '').trim()) {
+        out.push({ key: `${slide.id}:wc`, slideIndex, questionIndex: 0, responseType: 'wordcloud', kind: 'word', question: slide.wordcloudConfig.question.trim(), options: [] });
+      }
+      const branchTexts = (slide.branches || []).map((b, i) => (b.optionText || '').trim() || `Opção ${i + 1}`);
+      if ((slide.branches || []).filter((b) => (b.optionText || '').trim()).length >= 2) {
+        out.push({ key: `${slide.id}:branch`, slideIndex, questionIndex: 0, responseType: 'branch', kind: 'choice', question: (slide.title || '').trim() || 'Trilha de decisão', options: branchTexts });
+      }
+    });
+    return out;
+  };
+
+  const syncTalkLink = async (slug, { silent = false } = {}) => {
+    if (!presentation.id) { setTalkMsg('Salve a apresentação antes de conectar.'); return; }
+    setTalkBusy(true);
+    if (!silent) setTalkMsg('');
+    try {
+      const res = await apiFetch(`/api/talk-link/${presentation.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ slug, questions: buildTalkQuestions() })
+      });
+      const data = await res.json();
+      if (!res.ok) { if (!silent) setTalkMsg(data.error || 'Falha ao conectar.'); return; }
+      setTalkLink(data.link);
+      if (!silent) setTalkMsg(`${data.link.pollCount} pergunta(s) enviada(s) à palestra.`);
+    } catch {
+      if (!silent) setTalkMsg('Sem conexão com o servidor.');
+    } finally {
+      setTalkBusy(false);
+    }
+  };
+
+  const disconnectTalk = async () => {
+    if (!presentation.id) return;
+    setTalkBusy(true);
+    try {
+      await apiFetch(`/api/talk-link/${presentation.id}`, { method: 'DELETE' });
+      setTalkLink(null);
+      setTalkMsg('');
+    } finally {
+      setTalkBusy(false);
+    }
+  };
+
+  // Carrega o vínculo existente e re-sincroniza em silêncio uma vez ao abrir o
+  // editor — assim as perguntas editadas/reordenadas desde a última vez já
+  // chegam certas na palestra antes de a sessão ao vivo começar.
+  useEffect(() => {
+    if (!presentation.id) return;
+    let cancelled = false;
+    apiFetch(`/api/talk-link/${presentation.id}`)
+      .then((r) => r.json())
+      .then((data) => {
+        if (cancelled || !data.success) return;
+        setTalkBridgeConfigured(data.configured);
+        setTalkLink(data.link);
+        if (data.link && data.configured) syncTalkLink(data.link.slug, { silent: true });
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [presentation.id]);
+
   useEffect(() => {
     apiFetch('/api/turmas')
       .then((res) => res.json())
@@ -3623,6 +3712,12 @@ export default function PresentationEditor({ presentation, setPresentation, onOp
             turmas={turmas}
             selectedTurmaId={selectedTurmaId}
             onSelectTurma={setSelectedTurmaId}
+            talkLink={talkLink}
+            talkBridgeConfigured={talkBridgeConfigured}
+            talkBusy={talkBusy}
+            talkMsg={talkMsg}
+            onConnectTalk={syncTalkLink}
+            onDisconnectTalk={disconnectTalk}
             currentSlide={currentSlide}
             slideIndex={activeIndex}
             onNavigateBranch={handleNavigateBranch}

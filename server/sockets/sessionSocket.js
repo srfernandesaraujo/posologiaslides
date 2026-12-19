@@ -3,6 +3,7 @@ import { auth, db } from '../services/firebaseAdmin.js';
 import { buildSessionAnalytics, computeTopicStats } from '../services/sessionAnalytics.js';
 import { generateSessionInsight } from '../services/aiService.js';
 import { resolveApiKey } from '../routes/aiRoutes.js';
+import { forwardVote } from '../services/talkBridge.js';
 import { saveSessionReport, findStudentByEmail, upsertStudentStats } from '../services/store.js';
 
 // Armazenamento em memória das sessões ativas de apresentação
@@ -367,6 +368,13 @@ export function setupSocketIO(httpServer) {
         // Distribuição de 100 pontos entre A/B/C/D — enquete de opinião/priorização,
         // sem gabarito (mesmo espírito do wordcloud/branch, sem pontuação).
         slideData.points.push({ student: studentName, allocation: answer, timestamp: Date.now() });
+      }
+
+      // Espelha a resposta na palestra vinculada (ver talkBridge.js) — segundo
+      // destino, em segundo plano; nunca atrapalha o fluxo da aula. Os early
+      // returns acima (quiz/hotspot já respondido) não chegam aqui.
+      if (responseType === 'quiz' || responseType === 'wordcloud' || responseType === 'branch') {
+        forwardVote(session, { slideIndex, questionIndex, responseType, answer, identity });
       }
 
       if (scoreResult) {

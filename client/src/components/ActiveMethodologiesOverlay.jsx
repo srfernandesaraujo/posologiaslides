@@ -18,6 +18,42 @@ function getActiveQuizOptionsFromQuestion(q) {
   return letters.length ? letters : ['A', 'B', 'C', 'D'];
 }
 
+// Campo compacto pra vincular esta apresentação a uma Palestra: perguntas
+// viram enquetes lá e as respostas dos alunos também são enviadas pra análise.
+function TalkLinkControl({ link, configured, busy, message, onConnect, onDisconnect }) {
+  const [open, setOpen] = useState(false);
+  const [slug, setSlug] = useState('');
+  const small = { fontSize: '0.72rem', background: 'rgba(255,255,255,0.06)', color: '#e5e7eb', border: '1px solid var(--border-glass)', borderRadius: '0.3rem', padding: '0.2rem 0.4rem' };
+  if (!configured) {
+    return <div style={{ marginTop: '0.4rem', fontSize: '0.68rem', color: '#9ca3af', maxWidth: '170px' }}>Palestra: integração não configurada no servidor.</div>;
+  }
+  if (link) {
+    return (
+      <div style={{ marginTop: '0.4rem', fontSize: '0.7rem', color: '#a7f3d0', maxWidth: '170px' }}>
+        Palestra: <strong>{link.title || link.slug}</strong> ({link.pollCount} perguntas)
+        <div style={{ display: 'flex', gap: '0.3rem', marginTop: '0.25rem' }}>
+          <button disabled={busy} onClick={() => onConnect(link.slug)} style={{ ...small, cursor: 'pointer' }} title="Reenviar as perguntas atuais dos slides">Sincronizar</button>
+          <button disabled={busy} onClick={onDisconnect} style={{ ...small, cursor: 'pointer' }}>Desconectar</button>
+        </div>
+        {message && <div style={{ color: '#9ca3af', marginTop: '0.2rem' }}>{message}</div>}
+      </div>
+    );
+  }
+  return (
+    <div style={{ marginTop: '0.4rem', maxWidth: '170px' }}>
+      {!open ? (
+        <button onClick={() => setOpen(true)} style={{ ...small, cursor: 'pointer' }} title="Enviar perguntas e respostas deste slide para o sistema de Palestras">Conectar à palestra</button>
+      ) : (
+        <div style={{ display: 'flex', gap: '0.3rem' }}>
+          <input value={slug} onChange={(e) => setSlug(e.target.value)} placeholder="slug ou link da palestra" style={{ ...small, width: '110px' }} />
+          <button disabled={busy || !slug.trim()} onClick={() => onConnect(slug)} style={{ ...small, cursor: 'pointer' }}>{busy ? '...' : 'OK'}</button>
+        </div>
+      )}
+      {message && <div style={{ fontSize: '0.68rem', color: '#fca5a5', marginTop: '0.2rem' }}>{message}</div>}
+    </div>
+  );
+}
+
 export default function ActiveMethodologiesOverlay({
   socket,
   pin,
@@ -29,6 +65,13 @@ export default function ActiveMethodologiesOverlay({
   turmas = [],
   selectedTurmaId = '',
   onSelectTurma = null,
+  // Vínculo com uma Palestra (ver PresentationEditor.jsx / talkBridge.js)
+  talkLink = null,
+  talkBridgeConfigured = true,
+  talkBusy = false,
+  talkMsg = '',
+  onConnectTalk = null,
+  onDisconnectTalk = null,
   currentSlide,
   slideIndex,
   onNavigateBranch,
@@ -312,6 +355,7 @@ export default function ActiveMethodologiesOverlay({
                 ))}
               </select>
             )}
+            {onConnectTalk && <TalkLinkControl link={talkLink} configured={talkBridgeConfigured} busy={talkBusy} message={talkMsg} onConnect={onConnectTalk} onDisconnect={onDisconnectTalk} />}
           </div>
         </div>
       )}
