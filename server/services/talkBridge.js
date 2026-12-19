@@ -10,41 +10,33 @@ import { db } from './firebaseAdmin.js';
 // A apresentação continua mostrando tudo ao vivo como sempre; a palestra é
 // só um destino extra. Falha aqui NUNCA pode atrapalhar a aula.
 //
-// Acesso ao Supabase da palestra: REST (PostgREST) com a chave de serviço,
-// só no servidor (as tabelas só aceitam voto anônimo em enquete aberta, e as
-// enquetes espelhadas ficam FECHADAS ao público de propósito — o aluno já
-// responde pelos slides, não deve votar duas vezes).
-//   TALK_SUPABASE_URL          ex.: https://xxxx.supabase.co
-//   TALK_SUPABASE_SERVICE_KEY  chave "service_role" do projeto da palestra
+// Acesso à palestra: endpoint /api/public/slides-bridge do próprio sistema de
+// Palestras (ele é quem tem acesso admin ao banco; as enquetes espelhadas
+// ficam FECHADAS ao público de propósito — o aluno já responde pelos slides,
+// não deve votar duas vezes). Autenticado por segredo compartilhado:
+//   TALK_BRIDGE_URL     ex.: https://SEU-SITE/api/public/slides-bridge
+//   TALK_BRIDGE_SECRET  mesmo valor do secret SLIDES_BRIDGE_SECRET da palestra
 
 const COLLECTION = 'talkLinks';
 const CACHE_TTL_MS = 60 * 1000;
 const linkCache = new Map(); // presentationId -> { link, at }
 
 export function isBridgeConfigured() {
-  return Boolean(process.env.TALK_SUPABASE_URL && process.env.TALK_SUPABASE_SERVICE_KEY);
+  return Boolean(process.env.TALK_BRIDGE_URL && process.env.TALK_BRIDGE_SECRET);
 }
 
-async function rest(path, { method = 'GET', body, prefer } = {}) {
-  const base = process.env.TALK_SUPABASE_URL.replace(/\/+$/, '');
-  const key = process.env.TALK_SUPABASE_SERVICE_KEY;
-  const res = await fetch(`${base}/rest/v1/${path}`, {
-    method,
-    headers: {
-      apikey: key,
-      Authorization: `Bearer ${key}`,
-      'Content-Type': 'application/json',
-      ...(prefer ? { Prefer: prefer } : {})
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
+async function bridge(op, payload = {}) {
+  const res = await fetch(process.env.TALK_BRIDGE_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-bridge-secret': process.env.TALK_BRIDGE_SECRET },
+    body: JSON.stringify({ op, ...payload }),
     signal: AbortSignal.timeout(10000)
   });
-  if (!res.ok) {
-    const text = await res.text().catch(() => '');
-    throw new Error(`Supabase ${method} ${path.split('?')[0]} -> ${res.status} ${text.slice(0, 200)}`);
-  }
   const text = await res.text();
-  return text ? JSON.parse(text) : null;
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { /* resposta não-JSON */ }
+  if (!res.ok) throw new Error(`Palestra ${op} -> ${res.status} ${(data?.error || text).slice(0, 200)}`);
+  return data;
 }
 
 // Aceita o slug puro ("minha-palestra") ou a URL pública inteira
@@ -56,8 +48,7 @@ export function normalizeSlug(input) {
 }
 
 async function findTalkBySlug(slug) {
-  const rows = await rest(`talks?public_slug=eq.${encodeURIComponent(slug)}&select=id,title,user_id,public_slug&limit=1`);
-  return rows?.[0] || null;
+  return (await bridge('find_talk', { slug })).talk;
 }
 
 export async function getLink(presentationId, { fresh = false } = {}) {
@@ -82,7 +73,7 @@ export async function deleteLink(presentationId, userId) {
 //   enquete duplicada a cada nova sincronização.
 export async function syncLink(presentationId, userId, slugInput, questions) {
   if (!isBridgeConfigured()) {
-    const err = new Error('Servidor sem TALK_SUPABASE_URL / TALK_SUPABASE_SERVICE_KEY configurados.');
+    const err = new Error('Servidor sem TALK_BRIDGE_URL / TALK_BRIDGE_SECRET configurados.');
     err.status = 503;
     throw err;
   }
@@ -111,11 +102,7 @@ export async function syncLink(presentationId, userId, slugInput, questions) {
   const sameTalk = previous && previous.talkId === talk.id;
   const oldPolls = sameTalk ? (previous.polls || {}) : {};
 
-  let nextOrder = 0;
-  try {
-    const existing = await rest(`talk_polls?talk_id=eq.${talk.id}&select=order&order=order.desc&limit=1`);
-    nextOrder = existing?.[0] ? Number(existing[0].order) + 1 : 0;
-  } catch { /* ordem é só cosmética */ }
+  let nextOrder = talk.nextOrder || 0;
 
   const polls = {};
   const index = {};
@@ -123,21 +110,14 @@ export async function syncLink(presentationId, userId, slugInput, questions) {
     if (!q?.key || !q.question || !['choice', 'word'].includes(q.kind)) continue;
     const options = q.kind === 'choice' ? (q.options || []) : [];
     if (q.kind === 'choice' && options.length < 2) continue;
-    const fields = { question: q.question, kind: q.kind, options };
-
-    let pollId = oldPolls[q.key]?.pollId || null;
-    if (pollId) {
-      const updated = await rest(`talk_polls?id=eq.${pollId}&talk_id=eq.${talk.id}`, { method: 'PATCH', body: fields, prefer: 'return=representation' });
-      if (!updated?.length) pollId = null; // enquete apagada lá: recria
-    }
-    if (!pollId) {
-      const created = await rest('talk_polls', {
-        method: 'POST',
-        prefer: 'return=representation',
-        body: { ...fields, talk_id: talk.id, user_id: talk.user_id, is_open: false, show_results: false, order: nextOrder++ }
-      });
-      pollId = created[0].id;
-    }
+    const { pollId } = await bridge('upsert_poll', {
+      talkId: talk.id,
+      pollId: oldPolls[q.key]?.pollId || null,
+      question: q.question,
+      kind: q.kind,
+      options,
+      order: nextOrder++
+    });
     polls[q.key] = { pollId, kind: q.kind };
     index[`${q.slideIndex}:${q.questionIndex || 0}:${q.responseType}`] = { key: q.key, pollId, kind: q.kind, letters: q.letters || null };
   }
@@ -166,7 +146,7 @@ async function postVote(row) {
   let lastErr;
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      await rest('talk_poll_votes', { method: 'POST', body: row, prefer: 'return=minimal' });
+      await bridge('vote', row);
       return;
     } catch (err) {
       lastErr = err;
@@ -186,7 +166,7 @@ export function forwardVote(session, { slideIndex, questionIndex, responseType, 
     const entry = link.index?.[`${slideIndex}:${questionIndex || 0}:${responseType}`];
     if (!entry) return;
 
-    const row = { poll_id: entry.pollId, talk_id: link.talkId, session_id: voterId(session.pin, identity) };
+    const row = { pollId: entry.pollId, talkId: link.talkId, sessionId: voterId(session.pin, identity) };
     if (entry.kind === 'word') {
       const word = String(answer || '').trim();
       if (!word) return;
@@ -194,10 +174,10 @@ export function forwardVote(session, { slideIndex, questionIndex, responseType, 
     } else if (responseType === 'quiz') {
       const idx = (entry.letters || []).indexOf(answer);
       if (idx < 0) return;
-      row.choice_index = idx;
+      row.choiceIndex = idx;
     } else if (responseType === 'branch') {
       if (!Number.isInteger(answer)) return;
-      row.choice_index = answer;
+      row.choiceIndex = answer;
     } else {
       return;
     }
