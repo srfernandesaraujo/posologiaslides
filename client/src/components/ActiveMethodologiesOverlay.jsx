@@ -25,13 +25,13 @@ function TalkLinkControl({ link, configured, busy, message, onConnect, onDisconn
   const [slug, setSlug] = useState('');
   const small = { fontSize: '0.72rem', background: 'rgba(255,255,255,0.06)', color: '#e5e7eb', border: '1px solid var(--border-glass)', borderRadius: '0.3rem', padding: '0.2rem 0.4rem' };
   if (!configured) {
-    return <div style={{ marginTop: '0.4rem', fontSize: '0.68rem', color: '#9ca3af', maxWidth: '170px' }}>Palestra: integração não configurada no servidor.</div>;
+    return <div style={{ marginTop: '0.4rem', fontSize: '0.68rem', color: '#9ca3af', maxWidth: '100%' }}>Palestra: integração não configurada no servidor.</div>;
   }
   if (link) {
     return (
-      <div style={{ marginTop: '0.4rem', fontSize: '0.7rem', color: '#a7f3d0', maxWidth: '170px' }}>
+      <div style={{ marginTop: '0.4rem', fontSize: '0.7rem', color: '#a7f3d0', maxWidth: '100%' }}>
         Palestra: <strong>{link.title || link.slug}</strong> ({link.pollCount} perguntas)
-        <div style={{ display: 'flex', gap: '0.3rem', marginTop: '0.25rem' }}>
+        <div style={{ display: 'flex', gap: '0.3rem', marginTop: '0.25rem', justifyContent: 'center' }}>
           <button disabled={busy} onClick={() => onConnect(link.slug)} style={{ ...small, cursor: 'pointer' }} title="Reenviar as perguntas atuais dos slides">Sincronizar</button>
           <button disabled={busy} onClick={onDisconnect} style={{ ...small, cursor: 'pointer' }}>Desconectar</button>
         </div>
@@ -40,11 +40,11 @@ function TalkLinkControl({ link, configured, busy, message, onConnect, onDisconn
     );
   }
   return (
-    <div style={{ marginTop: '0.4rem', maxWidth: '170px' }}>
+    <div style={{ marginTop: '0.4rem', maxWidth: '100%' }}>
       {!open ? (
         <button onClick={() => setOpen(true)} style={{ ...small, cursor: 'pointer' }} title="Enviar perguntas e respostas deste slide para o sistema de Palestras">Conectar à palestra</button>
       ) : (
-        <div style={{ display: 'flex', gap: '0.3rem' }}>
+        <div style={{ display: 'flex', gap: '0.3rem', justifyContent: 'center' }}>
           <input value={slug} onChange={(e) => setSlug(e.target.value)} placeholder="slug ou link da palestra" style={{ ...small, width: '110px' }} />
           <button disabled={busy || !slug.trim()} onClick={() => onConnect(slug)} style={{ ...small, cursor: 'pointer' }}>{busy ? '...' : 'OK'}</button>
         </div>
@@ -321,18 +321,18 @@ export default function ActiveMethodologiesOverlay({
     <>
       {/* Widget do QR Code no Slide de Abertura / Capa */}
       {isIntroSlide && pin && (
-        <div className="glass-panel" style={{ padding: '0.75rem 1rem', display: 'flex', alignItems: 'center', gap: '1rem', background: 'rgba(15, 23, 42, 0.9)' }}>
-          <div style={{ background: '#fff', padding: '6px', borderRadius: '8px' }}>
-            <QRCodeSVG value={joinUrl} size={70} />
+        <div className="glass-panel" style={{ padding: '1rem 1.25rem', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.75rem', background: 'rgba(15, 23, 42, 0.9)', textAlign: 'center', width: 'min(260px, calc(100% - 2rem))', boxSizing: 'border-box' }}>
+          <div style={{ background: '#fff', padding: '10px', borderRadius: '12px' }}>
+            <QRCodeSVG value={joinUrl} size={170} />
           </div>
-          <div>
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: '100%' }}>
             <div style={{ fontSize: '0.7rem', color: '#10b981', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
               ● PARTICIPE PELO CELULAR
             </div>
             <div style={{ fontSize: '1.4rem', fontWeight: 800, color: '#38bdf8' }}>
               PIN: {pin}
             </div>
-            <div style={{ fontSize: '0.75rem', color: '#9ca3af', display: 'flex', alignItems: 'center', gap: '0.3rem' }}>
+            <div style={{ fontSize: '0.75rem', color: '#9ca3af', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.3rem' }}>
               <Users size={12} /> {participantCount} alunos conectados
             </div>
             {/* Sem turma escolhida, o aluno só digita nome (sempre funcionou
@@ -342,7 +342,7 @@ export default function ActiveMethodologiesOverlay({
               <select
                 value={selectedTurmaId}
                 onChange={(e) => onSelectTurma(e.target.value)}
-                style={{ marginTop: '0.4rem', fontSize: '0.72rem', background: 'rgba(255,255,255,0.06)', color: '#e5e7eb', border: '1px solid var(--border-glass)', borderRadius: '0.3rem', padding: '0.2rem 0.4rem', maxWidth: '160px' }}
+                style={{ marginTop: '0.4rem', fontSize: '0.72rem', background: 'rgba(255,255,255,0.06)', color: '#e5e7eb', border: '1px solid var(--border-glass)', borderRadius: '0.3rem', padding: '0.2rem 0.4rem', maxWidth: '100%' }}
                 title="Vincular esta sessão a uma turma cadastrada (exige e-mail pra entrar)"
               >
                 {/* O popup nativo do <select> não herda cor/fundo do próprio
